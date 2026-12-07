@@ -1,0 +1,13 @@
+.ficha-grade > .dh-combate-coluna { grid-area: armas; min-width: 0; }
+.dh-combate { margin-top: .8rem; }
+.dh-combate summary { padding: .65rem .45rem; cursor: pointer; font-weight: 700; }
+.dh-combate details + details { margin-top: .35rem; }
+.dh-combate-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: .65rem; }
+.dh-combate-grid label { display: grid; align-content: start; gap: .25rem; min-width: 0; }
+.dh-combate-grid label > span { font-size: .82rem; }
+.dh-combate-grid .campo { min-width: 0; width: 100%; }
+.dh-combate-botoes { display: flex; flex-wrap: wrap; gap: .4rem; margin: .55rem 0; }
+.dh-combate-check { display: flex; align-items: flex-start; gap: .4rem; margin: .55rem 0; }
+.dh-combate-status:empty { display: none; }
+.dh-combate-resultado { margin: .6rem 0; padding: .6rem; border: 1px solid currentColor; border-radius: .35rem; }
+.dh-combate li { margin-bottom: .3rem; overflow-wrap: anywhere; }
