@@ -351,7 +351,7 @@ export function Sala({ roomId, userId }: { roomId: string; userId: string }) {
       </div>
 
       <div className="sala-corpo">
-        <div className="mesa-area">
+        <div className="sala-mesa">
         {viewMap?.ready ? (
           <Mesa key={viewMap.id} map={viewMap} tokens={tokens} walls={walls} doors={doors} lights={lights} visao={visao} userId={userId} isGm={isGm} sel={sel}
             onSelect={(s) => {

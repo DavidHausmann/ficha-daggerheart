@@ -102,7 +102,7 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 .btn[aria-pressed="true"] { border-color: var(--ouro); color: var(--ouro); }
 .avisos { position: absolute; top: 3.2rem; left: 50%; translate: -50% 0; z-index: 5; width: min(520px, 90%); pointer-events: none; }
 .avisos > * { pointer-events: auto; margin: .3rem 0; }
-.sala-corpo { flex: 1; min-height: 0; display: flex; }
+.sala-corpo { flex: 1; min-height: 0; display: flex; position: relative; }
 .sala-lateral { width: min(360px, 92vw); border-left: 1px solid var(--borda); background: var(--painel); overflow: auto; }
 @media (max-width: 700px) { .sala-lateral { position: absolute; right: 0; top: 2.9rem; bottom: 0; z-index: 4; } }
 .painel-lateral { padding: 1rem; }
@@ -243,7 +243,6 @@ kbd { font: .75em ui-monospace, monospace; border: 1px solid currentColor; borde
 .chat-rolar { border-top: 1px solid var(--borda); padding-top: .4rem; display: grid; gap: .3rem; }
 
 /* ───────── Etapa 6: HUD dos personagens ───────── */
-.sala-corpo { position: relative; }
 .hud { position: absolute; left: .8rem; bottom: .8rem; z-index: 3; display: flex; flex-direction: column; align-items: flex-start; gap: .35rem;
   max-width: min(calc(100% - 9rem), 46rem); pointer-events: none; }
 .hud > * { pointer-events: auto; }
@@ -297,6 +296,6 @@ button.ficha-cartao:focus-visible { outline: 2px solid var(--ouro); outline-offs
 @media (prefers-reduced-motion: no-preference) { .barra > span, .caixa { transition: width .3s, background-color .3s; } }
 
 /* ───────── Etapa 7: dados 3D ───────── */
-.mesa-area { flex: 1; min-width: 0; position: relative; display: flex; }
+.sala-mesa { flex: 1; min-width: 0; position: relative; display: flex; }
 .dados-palco { position: absolute; inset: 0; pointer-events: none; z-index: 2; overflow: hidden; }
 .dados-palco > canvas { display: block; width: 100%; height: 100%; }

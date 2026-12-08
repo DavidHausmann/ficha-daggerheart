@@ -38,6 +38,17 @@ else
 FALHA Ficha publicada foi alterada: $(git diff --stat HEAD -- index.html owlbear-combate.js owlbear-combate-bridge.js assets | tail -1)"
 fi
 
+# CSS: cada classe de layout da mesa definida uma vez só (um segundo `.mesa-area {` zerou a altura do mapa em produção)
+dup=$(grep -oE '^\.[a-z-]+ \{' mesa-app/src/styles.css | sort | uniq -d | grep -E 'mesa|sala' || true)
+if [ -z "$dup" ]; then
+  resumo="$resumo
+OK    CSS sem regras de layout duplicadas (.mesa-area, .sala-*)"
+else
+  falhou=1
+  resumo="$resumo
+FALHA CSS com regra duplicada: $dup"
+fi
+
 # a mesa e o Conector compilam
 if (cd mesa-app && npm run build >/dev/null 2>&1); then
   resumo="$resumo
