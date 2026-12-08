@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { errorText, supabase, type Member, type Role } from './supabase';
 import { go, href, inviteLink } from './router';
+import { COMO_PEDIR_CONVITE } from './Lobby';
 import { ConfirmDialog } from './ConfirmDialog';
 import { useCanal, type Conn } from './sala/canal';
 import { useChat } from './sala/useChat';
@@ -300,7 +301,8 @@ export function Sala({ roomId, userId }: { roomId: string; userId: string }) {
   if (missing) {
     return (
       <main className="pagina">
-        <p className="erro" role="alert">Esta sala não existe ou você não participa dela.</p>
+        <p className="erro" role="alert">Esta sala não existe ou você ainda não participa dela.</p>
+        <p className="dica">O endereço da sala só abre para quem já entrou nela. {COMO_PEDIR_CONVITE} Depois, abra o link ou cole-o em “Entrar com convite”.</p>
         <a className="btn" href="#/">Ir para as salas</a>
       </main>
     );

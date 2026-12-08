@@ -2,6 +2,21 @@ import { useCallback, useEffect, useState } from 'react';
 import { errorText, supabase, type RoomSummary } from './supabase';
 import { go, href } from './router';
 
+/** Como pedir o convite (mostrado quando alguém tenta entrar pelo endereço ou id da sala). */
+export const COMO_PEDIR_CONVITE = 'Peça ao mestre o link de convite: na sala, botão “Sala” → Convite → “Copiar link”. Ele tem o formato …/mesa/#/convite/CÓDIGO.';
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+/** Endereço ou id de sala colado no lugar do convite: não é um convite (o código não tem hífens). */
+export function pareceSala(texto: string): boolean {
+  return /#\/sala\//.test(texto) || UUID.test(texto);
+}
+
+/** Erro ao entrar com convite: no caso de convite inválido, diz como pedir o certo. */
+function erroConvite(error: Parameters<typeof errorText>[0]): string {
+  const t = errorText(error);
+  return /convite inválido/i.test(t) ? `${t} ${COMO_PEDIR_CONVITE}` : t;
+}
+
 export function Lobby({ userId }: { userId: string }) {
   const [rooms, setRooms] = useState<RoomSummary[] | null>(null);
   const [error, setError] = useState('');
@@ -37,12 +52,16 @@ export function Lobby({ userId }: { userId: string }) {
   async function joinByCode(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     let code = String(new FormData(e.currentTarget).get('code') ?? '').trim();
+    if (pareceSala(code)) {
+      setError(`Isso é o endereço (ou o id) de uma sala, não o convite. ${COMO_PEDIR_CONVITE}`);
+      return;
+    }
     const fromLink = code.match(/convite\/([A-Za-z0-9]+)/);
     if (fromLink) code = fromLink[1];
     setBusy(true); setError('');
     const { data, error } = await supabase.rpc('join_room', { code });
     setBusy(false);
-    if (error) { setError(errorText(error)); return; }
+    if (error) { setError(erroConvite(error)); return; }
     go({ name: 'sala', id: data as string });
   }
 
@@ -104,9 +123,10 @@ export function JoinInvite({ code }: { code: string }) {
   const [error, setError] = useState('');
   useEffect(() => {
     let cancelled = false;
+    if (pareceSala(code)) { setError(`Isso é o endereço (ou o id) de uma sala, não o convite. ${COMO_PEDIR_CONVITE}`); return; }
     supabase.rpc('join_room', { code }).then(({ data, error }) => {
       if (cancelled) return;
-      if (error) setError(errorText(error)); else go({ name: 'sala', id: data as string });
+      if (error) setError(erroConvite(error)); else go({ name: 'sala', id: data as string });
     });
     return () => { cancelled = true; };
   }, [code]);
