@@ -335,7 +335,7 @@
               setStatus('Forma encerrada.');
             }), busy),
           ] }),
-          h('small', { children: bridge.getLink(character.id) ? 'Owlbear vinculado · as faces voltam da mesa'
+          h('small', { children: bridge.getLink(character.id)?.rcId ? 'Mesa vinculada · a ficha rola e envia o resultado à mesa' : bridge.getLink(character.id) ? 'Owlbear vinculado · as faces voltam da mesa'
             : 'Sem vínculo com o Owlbear · rolagem local' }),
           h('p', { className: 'dh-combate-status', role: 'status', children: busy && !status ? 'Processando…' : status }),
           latest && many('div', { className: 'dh-combate-resultado', children: [

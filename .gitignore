@@ -1,0 +1,9 @@
+.claude/
+local/
+node_modules/
+mesa-app/node_modules/
+mesa-app/dist/
+mesa-app/.env.local
+mesa-app/public/teste/
+__pycache__/
+*.tsbuildinfo

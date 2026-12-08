@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>PoC — dados físicos com face pré-definida</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #1c1a17; color: #eee; font: 14px system-ui, sans-serif; }
+  #mapa { position: absolute; inset: 0; background:
+      linear-gradient(#0000 calc(100% - 1px), #0003 0) 0 0 / 64px 64px,
+      linear-gradient(90deg, #0000 calc(100% - 1px), #0003 0) 0 0 / 64px 64px,
+      radial-gradient(circle at 40% 40%, #6b5a3e, #3d3324); }
+  canvas { position: absolute; inset: 0; }
+  #painel { position: absolute; left: 12px; top: 12px; background: #000a; padding: 10px 12px; border-radius: 8px; max-width: 520px; }
+  #painel button { margin: 2px; }
+  #log { white-space: pre-wrap; font: 12px ui-monospace, monospace; margin-top: 8px; max-height: 50vh; overflow: auto; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "cannon-es": "https://cdn.jsdelivr.net/npm/cannon-es@0.20.0/dist/cannon-es.js"
+} }
+</script>
+</head>
+<body>
+<div id="mapa"></div>
+<div id="painel">
+  <b>PoC dados físicos</b> — a face final é a recebida, sem giro no fim.<br>
+  <button data-r='[{"k":"esperanca","s":12,"v":7},{"k":"medo","s":12,"v":3}]'>Dualidade 7/3</button>
+  <button data-r='[{"k":"d20","s":20,"v":20}]'>D20 = 20</button>
+  <button data-r='[{"k":"d10","s":10,"v":10},{"k":"d10","s":10,"v":1}]'>2×D10 (10 e 1)</button>
+  <button data-r='[{"k":"esperanca","s":12,"v":12},{"k":"medo","s":12,"v":12},{"k":"d10","s":10,"v":4},{"k":"d8","s":8,"v":8},{"k":"d6","s":6,"v":2},{"k":"d20","s":20,"v":13}]'>6 dados</button>
+  <button data-r='[{"k":"d2","s":2,"v":2},{"k":"d3","s":3,"v":3},{"k":"d3","s":3,"v":1}]'>D2 + 2×D3</button>
+  <button id="bateria">Bateria automática (60 rolagens)</button>
+  <div id="log"></div>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import * as CANNON from 'cannon-es';
+
+// ---------- geometria genérica: casco convexo a partir de vértices ----------
+const PHI = (1 + Math.sqrt(5)) / 2;
+function hullFaces(verts) {
+  const V = verts.map((v) => new THREE.Vector3(...v));
+  const faces = [];
+  const seen = new Set();
+  for (let i = 0; i < V.length; i++) for (let j = i + 1; j < V.length; j++) for (let k = j + 1; k < V.length; k++) {
+    const n = new THREE.Vector3().subVectors(V[j], V[i]).cross(new THREE.Vector3().subVectors(V[k], V[i]));
+    if (n.lengthSq() < 1e-10) continue;
+    n.normalize();
+    const d = n.dot(V[i]);
+    let pos = 0, neg = 0;
+    for (const p of V) { const s = n.dot(p) - d; if (s > 1e-6) pos++; else if (s < -1e-6) neg++; }
+    if (pos && neg) continue;
+    if (pos) n.negate();
+    const dd = n.dot(V[i]);
+    const idx = V.map((p, m) => (Math.abs(n.dot(p) - dd) < 1e-6 ? m : -1)).filter((m) => m >= 0);
+    const key = idx.join(',');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const c = idx.reduce((a, m) => a.add(V[m]), new THREE.Vector3()).divideScalar(idx.length);
+    const t = new THREE.Vector3().subVectors(V[idx[0]], c).normalize();
+    const b = new THREE.Vector3().crossVectors(n, t);
+    idx.sort((a, m) => {
+      const pa = new THREE.Vector3().subVectors(V[a], c), pm = new THREE.Vector3().subVectors(V[m], c);
+      return Math.atan2(pa.dot(b), pa.dot(t)) - Math.atan2(pm.dot(b), pm.dot(t));
+    });
+    faces.push({ idx, normal: n.clone(), center: c });
+  }
+  return { V, faces };
+}
+
+function d10Vertices() {
+  // trapezoedro pentagonal: ápices ±h e anel em zigue-zague; resolve 'a' para faces planas
+  const h = 1, r = 1;
+  const ring = (a) => Array.from({ length: 10 }, (_, i) => [r * Math.cos(i * Math.PI / 5), i % 2 ? -a : a, r * Math.sin(i * Math.PI / 5)]);
+  const planar = (a) => {
+    const R = ring(a).map((p) => new THREE.Vector3(...p));
+    const T = new THREE.Vector3(0, h, 0);
+    const n = new THREE.Vector3().subVectors(R[0], T).cross(new THREE.Vector3().subVectors(R[1], T)).normalize();
+    return n.dot(new THREE.Vector3().subVectors(R[2], T));
+  };
+  let lo = 0.001, hi = 0.9;
+  for (let it = 0; it < 80; it++) { const mid = (lo + hi) / 2; (planar(lo) * planar(mid) <= 0) ? (hi = mid) : (lo = mid); }
+  const a = (lo + hi) / 2;
+  return [[0, h, 0], [0, -h, 0], ...ring(a)];
+}
+
+const SHAPES = {
+  d4: [[1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]],
+  d6: [-1, 1].flatMap((x) => [-1, 1].flatMap((y) => [-1, 1].map((z) => [x, y, z]))),
+  d8: [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]],
+  d10: d10Vertices(),
+  d12: [
+    ...[-1, 1].flatMap((x) => [-1, 1].flatMap((y) => [-1, 1].map((z) => [x, y, z]))),
+    ...[-1, 1].flatMap((a) => [-1, 1].map((b) => [0, a / PHI, b * PHI])),
+    ...[-1, 1].flatMap((a) => [-1, 1].map((b) => [a / PHI, b * PHI, 0])),
+    ...[-1, 1].flatMap((a) => [-1, 1].map((b) => [a * PHI, 0, b / PHI])),
+  ],
+  d20: [
+    ...[-1, 1].flatMap((a) => [-1, 1].map((b) => [0, a, b * PHI])),
+    ...[-1, 1].flatMap((a) => [-1, 1].map((b) => [a, b * PHI, 0])),
+    ...[-1, 1].flatMap((a) => [-1, 1].map((b) => [a * PHI, 0, b])),
+  ],
+  d2: Array.from({ length: 24 }, (_, i) => [[Math.cos(i * Math.PI / 12), 0.12, Math.sin(i * Math.PI / 12)], [Math.cos(i * Math.PI / 12), -0.12, Math.sin(i * Math.PI / 12)]]).flat(),
+};
+
+// ---------- estilos ----------
+const STYLE = {
+  esperanca: { body: '#f2e9d6', ink: '#b8901f', rough: 0.35, metal: 0.05 },
+  medo: { body: '#8f1414', ink: '#0d0d0d', rough: 0.4, metal: 0.05 },
+  d20: { body: '#2b2340', ink: '#e8c76a', rough: 0.3, metal: 0.25 },   // provisório até recebermos o "D20 art"
+  d10: { body: '#2b2340', ink: '#e8c76a', rough: 0.3, metal: 0.25 },   // mesmo acabamento do D20
+  padrao: { body: '#d9d4ca', ink: '#1d1d1d', rough: 0.45, metal: 0 },
+};
+
+// ---------- modelo de dado ----------
+const MODELS = {};
+function model(sides) {
+  if (MODELS[sides]) return MODELS[sides];
+  const shapeKey = sides === 3 ? 'd6' : 'd' + sides;
+  const scale = { 2: 1.0, 3: 0.62, 4: 0.75, 6: 0.62, 8: 0.95, 10: 0.92, 12: 0.62, 20: 0.62 }[sides];
+  const { V, faces } = hullFaces(SHAPES[shapeKey].map((p) => p.map((x) => x * scale)));
+  // faces com valor: d2 só topo e base; d3 = d6 com 1..3 duas vezes; d4 lê a face de baixo
+  let valued = faces;
+  if (sides === 2) valued = faces.filter((f) => Math.abs(f.normal.y) > 0.99).sort((a, b) => b.normal.y - a.normal.y);
+  valued.forEach((f, i) => { f.value = sides === 3 ? (i % 3) + 1 : i + 1; });
+  // rotações de simetria do sólido (mapeiam o conjunto de vértices nele mesmo)
+  const sym = [];
+  const f0 = faces[0];
+  const frame = (f, vi) => {
+    const t = new THREE.Vector3().subVectors(V[vi], f.center).projectOnPlane(f.normal).normalize();
+    return new THREE.Matrix4().makeBasis(t, new THREE.Vector3().crossVectors(f.normal, t), f.normal);
+  };
+  const F0inv = frame(f0, f0.idx[0]).clone().invert();
+  for (const f of faces) {
+    if (f.idx.length !== f0.idx.length || Math.abs(f.center.length() - f0.center.length()) > 1e-4) continue;
+    for (const vi of f.idx) {
+      const R = frame(f, vi).multiply(F0inv);
+      const ok = V.every((p) => V.some((q) => p.clone().applyMatrix4(R).distanceTo(q) < 1e-3));
+      if (ok) sym.push(new THREE.Quaternion().setFromRotationMatrix(R));
+    }
+  }
+  return (MODELS[sides] = { V, faces, valued, sym, sides });
+}
+
+function makeMesh(m, style) {
+  const st = STYLE[style] || STYLE.padrao;
+  const geo = new THREE.BufferGeometry();
+  const pos = [];
+  for (const f of m.faces) for (let i = 1; i < f.idx.length - 1; i++) for (const k of [f.idx[0], f.idx[i], f.idx[i + 1]]) pos.push(m.V[k].x, m.V[k].y, m.V[k].z);
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.computeVertexNormals();
+  const mat = new THREE.MeshStandardMaterial({ color: st.body, roughness: st.rough, metalness: st.metal, flatShading: true });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.castShadow = true;
+  const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 10), new THREE.LineBasicMaterial({ color: st.ink, transparent: true, opacity: 0.55 }));
+  mesh.add(edges);
+  for (const f of m.valued) {
+    const c = document.createElement('canvas'); c.width = c.height = 128;
+    const g = c.getContext('2d');
+    g.font = 'bold 76px Georgia, serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.lineWidth = 6; g.strokeStyle = st.body; g.strokeText(String(f.value), 64, 68);
+    g.fillStyle = st.ink; g.fillText(String(f.value), 64, 68);
+    if (f.value === 6 || f.value === 9) g.fillRect(40, 108, 48, 6);
+    const tex = new THREE.CanvasTexture(c); tex.anisotropy = 4;
+    const size = Math.min(...f.idx.map((k) => m.V[k].distanceTo(f.center))) * (m.sides === 2 ? 1.3 : 1.15);
+    const plane = new THREE.Mesh(new THREE.PlaneGeometry(size, size), new THREE.MeshStandardMaterial({ map: tex, transparent: true, roughness: 0.3, metalness: 0.2, polygonOffset: true, polygonOffsetFactor: -2 }));
+    plane.position.copy(f.center).addScaledVector(f.normal, 0.003);
+    plane.lookAt(plane.position.clone().add(f.normal));
+    plane.userData.value = f.value;
+    plane.userData.normal = f.normal.clone();
+    mesh.add(plane);
+  }
+  return mesh;
+}
+
+function makeBody(m) {
+  const shape = new CANNON.ConvexPolyhedron({ vertices: m.V.map((v) => new CANNON.Vec3(v.x, v.y, v.z)), faces: m.faces.map((f) => f.idx) });
+  const body = new CANNON.Body({ mass: 1, shape, material: diceMat, allowSleep: true, sleepSpeedLimit: 0.08, sleepTimeLimit: 0.4, linearDamping: 0.08, angularDamping: 0.12 });
+  return body;
+}
+
+// ---------- cena ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(devicePixelRatio); renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.1, 100);
+camera.position.set(0, 16, 7); camera.lookAt(0, 0, 0);
+scene.add(new THREE.HemisphereLight('#fff6e6', '#3a2f22', 1.1));
+const sun = new THREE.DirectionalLight('#ffffff', 2.2); sun.position.set(-5, 12, 6); sun.castShadow = true;
+sun.shadow.camera.left = sun.shadow.camera.bottom = -10; sun.shadow.camera.right = sun.shadow.camera.top = 10;
+scene.add(sun);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.ShadowMaterial({ opacity: 0.35 }));
+ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+const diceMat = new CANNON.Material('dado');
+const floorMat = new CANNON.Material('mesa');
+const HALF = { x: 7, z: 4.5 }; // área do mapa onde os dados rolam
+
+function makeWorld() {
+  const world = new CANNON.World({ gravity: new CANNON.Vec3(0, -32, 0), allowSleep: true });
+  world.defaultContactMaterial.friction = 0.3;
+  world.addContactMaterial(new CANNON.ContactMaterial(diceMat, floorMat, { friction: 0.35, restitution: 0.42 }));
+  world.addContactMaterial(new CANNON.ContactMaterial(diceMat, diceMat, { friction: 0.2, restitution: 0.5 }));
+  const floor = new CANNON.Body({ mass: 0, material: floorMat, shape: new CANNON.Plane() });
+  floor.quaternion.setFromEuler(-Math.PI / 2, 0, 0); world.addBody(floor);
+  const wall = (x, z, rot) => { const b = new CANNON.Body({ mass: 0, material: floorMat, shape: new CANNON.Plane() }); b.position.set(x, 0, z); b.quaternion.setFromEuler(0, rot, 0); world.addBody(b); };
+  wall(-HALF.x, 0, Math.PI / 2); wall(HALF.x, 0, -Math.PI / 2); wall(0, -HALF.z, 0); wall(0, HALF.z, Math.PI);
+  return world;
+}
+
+// RNG determinístico a partir do seed gravado na rolagem
+function mulberry32(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+const STEP = 1 / 120;
+function simulate(dice, seed) {
+  const rand = mulberry32(seed);
+  const world = makeWorld();
+  const side = rand() < 0.5 ? -1 : 1;
+  const bodies = dice.map((d, i) => {
+    const b = makeBody(model(d.s));
+    b.position.set(side * (HALF.x - 1.2), 2.5 + rand() * 2 + i * 0.4, (rand() - 0.5) * 2 * (HALF.z - 1.5));
+    const q = new CANNON.Quaternion(); q.setFromEuler(rand() * 6.28, rand() * 6.28, rand() * 6.28); b.quaternion.copy(q);
+    b.velocity.set(-side * (9 + rand() * 7), -2 - rand() * 3, (rand() - 0.5) * 8);
+    b.angularVelocity.set((rand() - 0.5) * 30, (rand() - 0.5) * 30, (rand() - 0.5) * 30);
+    world.addBody(b);
+    return b;
+  });
+  const frames = [];
+  let calm = 0;
+  for (let s = 0; s < 120 * 9; s++) {
+    world.step(STEP);
+    if (s % 2 === 0) frames.push(bodies.map((b) => [b.position.x, b.position.y, b.position.z, b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w]));
+    // repouso: todos os dados quase parados por ~0,25 s seguidos
+    const still = bodies.every((b) => b.velocity.length() < 0.12 && b.angularVelocity.length() < 0.25);
+    calm = still ? calm + 1 : 0;
+    if (s > 60 && calm >= 30) break;
+  }
+  // qual face (local) terminou para cima, e quão "assentado" ficou
+  const ups = bodies.map((b, i) => {
+    const m = model(dice[i].s);
+    const q = new THREE.Quaternion(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w);
+    let best = null;
+    for (const f of m.valued) { const y = f.normal.clone().applyQuaternion(q).y; if (!best || y > best.y) best = { f, y }; }
+    return best;
+  });
+  return { frames, ups };
+}
+
+// ---------- rolagem: simula antes, escolhe a simetria que leva a face pedida à face que ficou para cima ----------
+let active = [];
+const log = (t) => { const el = document.getElementById('log'); el.textContent = t + '\n' + el.textContent; };
+
+function plan(dice, seed0) {
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const seed = (seed0 + attempt * 7919) >>> 0;
+    const sim = simulate(dice, seed);
+    if (sim.ups.some((u) => u.y < 0.96)) continue; // dado "encostado"/inclinado: tenta outra trajetória
+    const fixes = dice.map((d, i) => {
+      const m = model(d.s);
+      const want = m.valued.filter((f) => f.value === d.v);
+      const upN = sim.ups[i].f.normal;
+      for (const w of want) for (const q of m.sym) if (w.normal.clone().applyQuaternion(q).distanceTo(upN) < 1e-3) return q;
+      return null;
+    });
+    if (fixes.every(Boolean)) return { seed, sim, fixes, attempt };
+  }
+  throw new Error('não achou trajetória assentada');
+}
+
+function roll(dice, seed = (Math.random() * 2 ** 32) >>> 0) {
+  for (const a of active) scene.remove(a.group);
+  const p = plan(dice, seed);
+  active = dice.map((d, i) => {
+    const group = new THREE.Group();
+    const mesh = makeMesh(model(d.s), d.k);
+    mesh.quaternion.copy(p.fixes[i]); // rotação de simetria fixa desde o 1º quadro: o sólido é idêntico, só os números mudam de lugar
+    group.add(mesh); scene.add(group);
+    return { group, mesh, d };
+  });
+  return new Promise((resolve) => {
+    let f = 0;
+    const tick = () => {
+      const fr = p.sim.frames[Math.min(f, p.sim.frames.length - 1)];
+      active.forEach((a, i) => { const s = fr[i]; a.group.position.set(s[0], s[1], s[2]); a.group.quaternion.set(s[3], s[4], s[5], s[6]); });
+      renderer.render(scene, camera);
+      if (++f < p.sim.frames.length) requestAnimationFrame(tick); else resolve(check(p));
+    };
+    tick();
+  });
+}
+
+// conferência: lê na cena qual número ficou para cima e compara com o pedido
+function check(p) {
+  return active.map((a) => {
+    a.group.updateMatrixWorld(true);
+    let best = null;
+    a.mesh.children.filter((c) => c.userData.value).forEach((plane) => {
+      const n = plane.userData.normal.clone().transformDirection(a.mesh.matrixWorld);
+      if (!best || n.y > best.y) best = { v: plane.userData.value, y: n.y };
+    });
+    return { lados: a.d.s, pedido: a.d.v, mostrado: best.v, ok: best.v === a.d.v, alinhamento: +best.y.toFixed(3), tentativa: p.attempt };
+  });
+}
+window.__roll = roll;
+
+// verificação sem animação (funciona com a aba em segundo plano): monta os dados e aplica o último quadro simulado
+window.__verificar = (dice, seed = (Math.random() * 2 ** 32) >>> 0) => {
+  for (const a of active) scene.remove(a.group);
+  const p = plan(dice, seed);
+  active = dice.map((d, i) => {
+    const group = new THREE.Group();
+    const mesh = makeMesh(model(d.s), d.k);
+    mesh.quaternion.copy(p.fixes[i]);
+    group.add(mesh); scene.add(group);
+    const s = p.sim.frames[p.sim.frames.length - 1][i];
+    group.position.set(s[0], s[1], s[2]); group.quaternion.set(s[3], s[4], s[5], s[6]);
+    return { group, mesh, d };
+  });
+  render();
+  return { quadros: p.sim.frames.length, segundos: +(p.sim.frames.length * 2 * STEP).toFixed(2), resultado: check(p) };
+};
+
+function render() { renderer.render(scene, camera); }
+render();
+document.querySelectorAll('button[data-r]').forEach((b) => b.onclick = async () => {
+  const r = await roll(JSON.parse(b.dataset.r));
+  log(b.textContent + ' → ' + r.map((x) => `d${x.lados}: pedido ${x.pedido} mostrado ${x.mostrado} ${x.ok ? 'OK' : 'ERRO'}`).join(' | '));
+});
+document.getElementById('bateria').onclick = async () => {
+  const kinds = [['esperanca', 12], ['medo', 12], ['d20', 20], ['d10', 10], ['padrao', 8], ['padrao', 6], ['padrao', 2], ['padrao', 3]];
+  let total = 0, erros = 0;
+  for (let n = 0; n < 60; n++) {
+    const count = 1 + (n % 6);
+    const dice = Array.from({ length: count }, () => { const [k, s] = kinds[Math.floor(Math.random() * kinds.length)]; return { k, s, v: 1 + Math.floor(Math.random() * s) }; });
+    const r = await roll(dice);
+    total += r.length; erros += r.filter((x) => !x.ok).length;
+  }
+  window.__bateria = { total, erros };
+  log(`Bateria: ${total} dados, ${erros} divergências`);
+};
+</script>
+</body>
+</html>

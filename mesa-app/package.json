@@ -1,0 +1,27 @@
+{
+  "name": "mesa-daggerheart",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5173 --strictPort",
+    "build": "tsc -b && vite build && vite build -c vite.conector.config.ts",
+    "preview": "vite preview --port 5173",
+    "build:producao": "tsc -b && vite build --mode producao && vite build -c vite.conector.config.ts --mode producao"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
+    "cannon-es": "^0.20.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.32",
+    "@types/react-dom": "^18.3.7",
+    "@types/three": "^0.170.0",
+    "@vitejs/plugin-react": "^4.7.0",
+    "typescript": "^5.9.3",
+    "vite": "^6.4.6"
+  }
+}

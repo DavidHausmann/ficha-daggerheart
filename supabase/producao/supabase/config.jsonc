@@ -1,0 +1,15 @@
+{
+  "project_id": "mesa",
+  "auth": {
+    "site_url": "https://ficha.trama3d.app.br/mesa/",
+    "additional_redirect_urls": ["https://ficha.trama3d.app.br/mesa/**"],
+    "enable_signup": true,
+    "enable_anonymous_sign_ins": false,
+    "minimum_password_length": 8,
+    "email": {
+      "enabled": true,
+      "enable_confirmations": true,
+      "double_confirm_changes": true
+    }
+  }
+}
