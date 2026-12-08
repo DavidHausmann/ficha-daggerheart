@@ -2,14 +2,42 @@
   "project_id": "mesa",
   "auth": {
     "site_url": "https://ficha.trama3d.app.br/mesa/",
-    "additional_redirect_urls": ["https://ficha.trama3d.app.br/mesa/**"],
+    "additional_redirect_urls": [
+      "https://ficha.trama3d.app.br/mesa/**"
+    ],
     "enable_signup": true,
     "enable_anonymous_sign_ins": false,
     "minimum_password_length": 8,
     "email": {
       "enabled": true,
       "enable_confirmations": true,
-      "double_confirm_changes": true
+      "double_confirm_changes": true,
+      "template": {
+        "confirmation": {
+          "subject": "Confirme seu cadastro na Mesa Daggerheart",
+          "content_path": "./supabase/templates/confirmacao.html"
+        },
+        "recovery": {
+          "subject": "Crie uma nova senha na Mesa Daggerheart",
+          "content_path": "./supabase/templates/recuperacao.html"
+        },
+        "email_change": {
+          "subject": "Confirme o novo e-mail da sua conta",
+          "content_path": "./supabase/templates/troca-email.html"
+        },
+        "magic_link": {
+          "subject": "Seu link de acesso à Mesa Daggerheart",
+          "content_path": "./supabase/templates/link-magico.html"
+        },
+        "invite": {
+          "subject": "Convite para a Mesa Daggerheart",
+          "content_path": "./supabase/templates/convite.html"
+        },
+        "reauthentication": {
+          "subject": "Seu código de confirmação",
+          "content_path": "./supabase/templates/reautenticacao.html"
+        }
+      }
     }
   }
 }
