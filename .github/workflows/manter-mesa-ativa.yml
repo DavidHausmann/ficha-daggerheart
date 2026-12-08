@@ -1,0 +1,30 @@
+# Mantém o projeto Supabase "mesa" ativo: o plano gratuito suspende após 7 dias sem uso.
+# Duas visitas por semana (segunda e quinta) chamam a função manter_ativo(), que só devolve a hora do servidor.
+# A chave abaixo é a chave pública (anon) que já vai no site; não é segredo.
+name: Manter a mesa ativa
+
+on:
+  schedule:
+    - cron: '17 9 * * 1,4'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  visitar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SUPABASE_URL: https://oumqznitrnpoajuikpid.supabase.co
+      SUPABASE_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im91bXF6bml0cm5wb2FqdWlrcGlkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY3MzE4MzksImV4cCI6MjExMjMwNzgzOX0.mS5j5-XW5IOWDlcOIZFmuTWy0Ln2Hr4s0y_3SUduKQA
+    steps:
+      - name: Chamar manter_ativo()
+        run: |
+          for tentativa in 1 2 3; do
+            codigo=$(curl -s -o resposta.txt -w '%{http_code}' -X POST "$SUPABASE_URL/rest/v1/rpc/manter_ativo"               -H "apikey: $SUPABASE_KEY" -H "Authorization: Bearer $SUPABASE_KEY"               -H 'Content-Type: application/json' -d '{}')
+            echo "Tentativa $tentativa: HTTP $codigo $(cat resposta.txt)"
+            [ "$codigo" = "200" ] && exit 0
+            sleep 30
+          done
+          echo "::error::A mesa não respondeu. Se o projeto já foi suspenso, reative em supabase.com/dashboard (projeto mesa)."
+          exit 1
