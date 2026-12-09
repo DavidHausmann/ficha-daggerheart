@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { errorText, supabase, type Member, type Role } from './supabase';
 import { go, href, inviteLink } from './router';
+import { useAgrupado } from './sala/agrupar';
 import { COMO_PEDIR_CONVITE } from './Lobby';
 import { ConfirmDialog } from './ConfirmDialog';
 import { useCanal, type Conn } from './sala/canal';
@@ -152,28 +153,31 @@ export function Sala({ roomId, userId }: { roomId: string; userId: string }) {
     for (const f of fichas.fichas.values()) if (f.snap) m.set(f.id, f.snap);
     return m;
   }, [fichas.fichas]);
-  const recarregarNevoa = nevoa.recarregar;
-  const recarregarVisao = visao.recarregar;
+  // avisos do banco chegam em rajadas (mestre pintando a névoa, tokens com luz andando): um recarregamento por rajada
+  const recarregarNevoa = useAgrupado(nevoa.recarregar);
+  const recarregarVisao = useAgrupado(visao.recarregar);
+  const tokensDepois = useAgrupado(loadTokens);
+  const paredesDepois = useAgrupado(loadWalls);
 
   useEffect(() => {
     const offs = [
       canal.on('pg:room_members', () => loadMembers()),
       canal.on('bc:sala-alterada', () => { loadRoom(); loadMaps(); }),
-      canal.on('bc:tokens-recarregar', () => loadTokens()),
+      canal.on('bc:tokens-recarregar', () => tokensDepois()),
       // avisos do banco: a névoa mudou (tiles, tokens, portas e paredes liberados mudam junto) ou uma parede mudou
       canal.on('bc:nevoa-alterada', (p: { map_id?: string }) => {
         if (p.map_id !== viewMapRef.current) return;
         recarregarNevoa();
-        if (!isGmRef.current) { loadTokens(); loadWalls(); }
+        if (!isGmRef.current) { tokensDepois(); paredesDepois(); }
       }),
       canal.on('bc:paredes-alteradas', (p: { map_id?: string }) => {
-        if (!isGmRef.current && p.map_id === viewMapRef.current) loadWalls();
+        if (!isGmRef.current && p.map_id === viewMapRef.current) paredesDepois();
       }),
-      // escuridão: o banco recalculou a visão (sem user_id = de todos); tiles, paredes, portas e tokens liberados mudam junto
+      // o banco recalculou a visão (escuridão, ou luz abrindo a névoa; sem user_id = de todos): tiles, paredes, portas e tokens mudam junto
       canal.on('bc:visao-alterada', (p: { map_id?: string; user_id?: string }) => {
         if (isGmRef.current || p.map_id !== viewMapRef.current) return;
         if (p.user_id && p.user_id !== userIdRef.current) return;
-        recarregarVisao(); loadTokens(); loadWalls();
+        recarregarVisao(); tokensDepois(); paredesDepois();
       }),
       canal.on('pg:lights', (p) => {
         if (p.eventType === 'DELETE') { setLights((l) => l.filter((x) => x.id !== p.old.id)); return; }
@@ -201,7 +205,7 @@ export function Sala({ roomId, userId }: { roomId: string; userId: string }) {
       }),
     ];
     return () => offs.forEach((f) => f());
-  }, [canal, loadMembers, loadRoom, loadMaps, loadTokens, loadWalls, recarregarNevoa, recarregarVisao]);
+  }, [canal, loadMembers, loadRoom, loadMaps, tokensDepois, paredesDepois, recarregarNevoa, recarregarVisao]);
 
   // ───────────── ações ─────────────
   // o servidor valida o caminho (paredes e portas) e devolve onde o token parou

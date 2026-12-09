@@ -159,6 +159,13 @@ function mundo(area: Area) {
   return { w, dadoMat };
 }
 
+/** teto da animação simulada: 2,6 s (o que não assentou até lá é descartado em favor de outra tentativa) */
+const PASSOS_MAX = Math.round(3.0 / PASSO);
+/** orçamento de planejamento: tempo de parede e tentativas (a 1ª tentativa sempre roda) */
+/** referência de custo para os testes; o corte é só por número de tentativas (determinístico: todos veem o mesmo arremesso) */
+export const ORCAMENTO_MS = 120;
+export const TENTATIVAS_MAX = 6;
+
 function simular(dados: DadoPedido[], seed: number, area: Area) {
   const rand = mulberry32(seed);
   const { w, dadoMat } = mundo(area);
@@ -168,7 +175,7 @@ function simular(dados: DadoPedido[], seed: number, area: Area) {
   const corpos = dados.map((d, i) => {
     const m = modelo(d.lados);
     const shape = new CANNON.ConvexPolyhedron({ vertices: m.V.map((v) => new CANNON.Vec3(v.x, v.y, v.z)), faces: m.faces.map((f) => f.idx) });
-    const b = new CANNON.Body({ mass: 1, shape, material: dadoMat, allowSleep: true, sleepSpeedLimit: 0.08, sleepTimeLimit: 0.4, linearDamping: 0.12, angularDamping: 0.18 });
+    const b = new CANNON.Body({ mass: 1, shape, material: dadoMat, allowSleep: true, sleepSpeedLimit: 0.12, sleepTimeLimit: 0.25, linearDamping: 0.22, angularDamping: 0.32 });
     b.position.set(lado * (area.x - 1.2), 2.5 + rand() * 2 + i * 0.4, (rand() - 0.5) * 2 * Math.max(0.5, area.z - 1.5));
     const q = new CANNON.Quaternion(); q.setFromEuler(rand() * 6.28, rand() * 6.28, rand() * 6.28); b.quaternion.copy(q);
     b.velocity.set(-lado * (9 + rand() * 7) * forca, -2 - rand() * 3, (rand() - 0.5) * 8 * forca);
@@ -178,13 +185,15 @@ function simular(dados: DadoPedido[], seed: number, area: Area) {
   });
   const quadros: Quadro[] = [];
   let calmo = 0;
-  for (let s = 0; s < 120 * 9; s++) {
+  for (let s = 0; s < PASSOS_MAX; s++) {
     w.step(PASSO);
+    // assentamento: depois de ~0,8 s o dado perde energia mais depressa (para de "deslizar" e para cedo)
+    if (s > 100) for (const b of corpos) { b.velocity.scale(0.95, b.velocity); b.angularVelocity.scale(0.95, b.angularVelocity); }
     if (s % 2 === 0) quadros.push(corpos.map((b) => [b.position.x, b.position.y, b.position.z, b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w]));
-    // repouso: todos quase parados por 0,25 s seguidos
-    const parado = corpos.every((b) => b.velocity.length() < 0.12 && b.angularVelocity.length() < 0.25);
+    // repouso: todos quase parados por ~0,15 s seguidos
+    const parado = corpos.every((b) => b.velocity.length() < 0.3 && b.angularVelocity.length() < 0.6);
     calmo = parado ? calmo + 1 : 0;
-    if (s > 60 && calmo >= 30) break;
+    if (s > 50 && calmo >= 18) break;
   }
   const ultimo = corpos.map((b) => [b.position.x, b.position.y, b.position.z, b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w]);
   quadros.push(ultimo);
@@ -210,18 +219,18 @@ export function planejar(dados: DadoPedido[], seed0: number, area: Area): Plano 
     return null;
   });
   let reserva: (Plano & { pior: number }) | null = null;
-  for (let tentativa = 0; tentativa < 16; tentativa++) {
+  for (let tentativa = 0; tentativa < TENTATIVAS_MAX; tentativa++) {
     const seed = (seed0 + tentativa * 7919) >>> 0;
     const sim = simular(dados, seed, area);
     const pior = Math.min(...sim.cima.map((u) => u.y));
     const correcoes = corrigir(sim);
     if (!correcoes.every(Boolean)) continue;
     const plano = { seed, tentativa, quadros: sim.quadros, correcoes: correcoes as Quaternion[] };
-    if (pior >= 0.96) return plano;
+    if (pior >= 0.93) return plano;
     // dado encostado ou inclinado: tenta outra trajetória, mas guarda a melhor
     if (!reserva || pior > reserva.pior) reserva = { ...plano, pior };
   }
-  // nenhuma assentou por completo (muitos dados numa área pequena): a melhor serve; o valor de cima continua o recebido
+  // nenhuma assentou por completo (ou o orçamento de tempo acabou): a melhor serve; o valor de cima continua o recebido
   if (reserva) return reserva;
   throw new Error('Não achei uma trajetória para estes dados.');
 }

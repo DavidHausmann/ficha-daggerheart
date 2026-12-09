@@ -38,12 +38,13 @@ export function useVisao(map: MapRow | null, isGm: boolean): Visao {
   const mapRef = useRef(map);
   mapRef.current = map;
   const pedido = useRef(0);
-  const ativo = !!map?.ready && !isGm && !!map?.darkness;
+  // jogador: acompanha a versão também sem escuridão (a luz pode abrir a névoa e mudar os tiles liberados)
+  const ativo = !!map?.ready && !isGm;
 
   const recarregar = useCallback(async () => {
     const m = mapRef.current;
     const n = ++pedido.current;
-    if (!m || !m.ready || isGm || !m.darkness) { setEstado({ escuro: false, versao: 0, atual: '' }); return; }
+    if (!m || !m.ready || isGm) { setEstado({ escuro: false, versao: 0, atual: '' }); return; }
     const { data, error } = await supabase.rpc('my_vision', { m: m.id });
     if (n !== pedido.current) return;          // chegou uma resposta mais nova
     if (error) { setErro(errorText(error)); return; }

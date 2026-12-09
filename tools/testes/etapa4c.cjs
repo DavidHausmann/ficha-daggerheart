@@ -146,8 +146,9 @@ async function login(role) {
     chg.on('presence', { event: 'sync' }, () => {});
     await new Promise((res) => chg.subscribe((s) => s === 'SUBSCRIBED' && res()));
     await ch.track({ user_id: ix.id });
-    await sleep(2000);
-    check(Object.keys(chg.presenceState()).includes(ix.id), 'mestre vê o jogador online (presença)');
+    const tPres = Date.now();
+    for (let i = 0; i < 16 && !Object.keys(chg.presenceState()).includes(ix.id); i++) await sleep(500);
+    check(Object.keys(chg.presenceState()).includes(ix.id), `mestre vê o jogador online (presença, ${Date.now() - tPres} ms)`);
     await ch.untrack();
     for (let i = 0; i < 12 && Object.keys(chg.presenceState()).includes(ix.id); i++) await sleep(500);
     check(!Object.keys(chg.presenceState()).includes(ix.id), 'ao sair, some da presença');

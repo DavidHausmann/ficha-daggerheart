@@ -95,7 +95,11 @@ const perto = (a, b, tol = 30) => a.every((v, i) => Math.abs(v - b[i]) <= tol);
     check(!r.error, `mestre liga a escuridão (${Date.now() - t0} ms)`);
     await sleep(1500);
     check(avisos.includes('visao'), 'jogador é avisado de que a visão mudou');
-    const vis = async () => (await pl.c.rpc('my_vision', { m: map })).data;
+    const vis = async () => {
+      const a = (await pl.c.rpc('my_vision', { m: map })).data;
+      const e = (await pl.c.rpc('my_exploration', { m: map })).data;
+      return a ? { ...a, explored: e?.explored } : a;
+    };
     let v = await vis();
     check(v?.dark && dentro(v.current, 250, 450) && dentro(v.current, 380, 450), 'jogador vê ao redor do próprio token (visão no escuro)');
     check(!dentro(v.current, 600, 450), 'não vê através da porta fechada');
@@ -152,7 +156,12 @@ const perto = (a, b, tol = 30) => a.every((v, i) => Math.abs(v - b[i]) <= tol);
     check(cut.status === 200 && cut.img.width === 512, 'função devolve o tile recortado');
     if (cut.img) {
       check(perto(px(cut.img, 250, 250), COR['0_0']), 'dentro do explorado: a imagem do mapa');
-      check(perto(px(cut.img, 20, 500), [11, 10, 15]), 'fora do explorado: escuro (nada do mapa)');
+      // explorado em células inteiras: procura um ponto do tile 0_0 que ficou fora do explorado
+      const ve = await vis();
+      let fora = null;
+      for (let yy = 10; yy < 512 && !fora; yy += 25) for (let xx = 10; xx < 512 && !fora; xx += 25) if (!dentro(ve.explored, xx, yy)) fora = [xx, yy];
+      check(fora && perto(px(cut.img, fora[0], fora[1]), [11, 10, 15]), `fora do explorado: escuro (nada do mapa) em ${fora}`);
+      check(dentro(ve.explored, 250, 250) && dentro(ve.explored, 299, 299), 'explorado em células inteiras: a célula inteira em volta do token (não só um círculo)');
     }
     // tile 1_1 só teve um canto visto (pela porta aberta, com a luz em 700,450)
     r = await cortar(pl, map, 1, 1);

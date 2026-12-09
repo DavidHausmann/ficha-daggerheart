@@ -14,8 +14,11 @@ const ESTILOS: Record<Estilo, { corpo: string; tinta: string; aspereza: number; 
   d10: { corpo: '#2b2340', tinta: '#e8c76a', aspereza: 0.3, metal: 0.25 },
   padrao: { corpo: '#d9d4ca', tinta: '#1d1d1d', aspereza: 0.45, metal: 0 },
 };
-const PERMANECE_MS = 2600;
-const SUMIR_MS = 500;
+const PERMANECE_MS = 1200;
+const SUMIR_MS = 350;
+/** quando chega uma rolagem nova no meio de outra, a atual some depressa (e leva a sombra junto) */
+const SUMIR_RAPIDO_MS = 200;
+const SOMBRA = 0.35;
 
 function texturaNumero(texto: string, corpo: string, tinta: string, px: number) {
   const c = document.createElement('canvas');
@@ -108,6 +111,14 @@ export class Palco {
   private fila: { dados: DadoPedido[]; seed: number }[] = [];
   private rodando = false;
   private obs: ResizeObserver;
+  private chao: Mesh;
+  /** a animação atual precisa sumir já (chegou rolagem nova) */
+  private rapido = false;
+  /** encerra a animação em curso (aba escondida, contexto perdido, destruir) */
+  private cancelarAnim: (() => void) | null = null;
+  private destruido = false;
+  /** contexto WebGL perdido: sem animação (o resultado continua no log) até restaurar */
+  perdido = false;
 
   constructor(private host: HTMLElement) {
     this.renderer = new WebGLRenderer({ antialias: true, alpha: true });
@@ -124,9 +135,13 @@ export class Palco {
     sol.position.set(-5, 12, 6); sol.castShadow = true;
     Object.assign(sol.shadow.camera, { left: -14, bottom: -14, right: 14, top: 14 });
     this.cena.add(sol);
-    const chao = new Mesh(new PlaneGeometry(80, 80), new ShadowMaterial({ opacity: 0.35 }));
+    const chao = new Mesh(new PlaneGeometry(80, 80), new ShadowMaterial({ opacity: SOMBRA }));
     chao.rotation.x = -Math.PI / 2; chao.receiveShadow = true;
     this.cena.add(chao);
+    this.chao = chao;
+    el.addEventListener('webglcontextlost', this.aoPerderContexto);
+    el.addEventListener('webglcontextrestored', this.aoRestaurarContexto);
+    document.addEventListener('visibilitychange', this.aoMudarVisibilidade);
     this.obs = new ResizeObserver(() => this.medir());
     this.obs.observe(host);
     this.medir();
@@ -145,18 +160,43 @@ export class Palco {
       if (ray.ray.intersectPlane(chao, p)) { x = Math.min(x, Math.abs(p.x)); z = Math.min(z, Math.abs(p.z)); }
     }
     this.area = { x: Math.max(2.5, Math.min(12, x - 0.9)), z: Math.max(2, Math.min(8, z - 0.9)) };
-    if (!this.rodando) this.renderer.render(this.cena, this.camera);
+    if (!this.rodando) this.quadroLimpo();
+  }
+
+  private aoPerderContexto = (e: Event) => {
+    e.preventDefault(); // permite a restauração
+    this.perdido = true;
+    this.fila = [];
+    this.cancelarAnim?.();
+  };
+  private aoRestaurarContexto = () => { this.perdido = false; };
+  /** aba escondida: o navegador pausa o rAF; descarta o que estava na tela e na fila, em vez de retomar um quadro congelado */
+  private aoMudarVisibilidade = () => {
+    if (!document.hidden) return;
+    this.fila = [];
+    this.cancelarAnim?.();
+    if (!this.rodando) this.quadroLimpo();
+  };
+
+  /** Sem dados e sem sombra: limpa a cena e o canvas, para não sobrar quadro antigo. */
+  private quadroLimpo() {
+    try {
+      this.limpar();
+      this.chao.visible = false;
+      this.renderer.render(this.cena, this.camera);
+      this.renderer.clear();
+    } catch { /* contexto perdido: nada a desenhar */ }
   }
 
   /**
-   * Enfileira uma rolagem; as rolagens não se atropelam. Com a aba escondida não enfileira (o navegador pausa a
-   * animação e, ao voltar, tocaria tudo em sequência); a fila guarda no máximo 3. O resultado está sempre no log.
+   * Toca uma rolagem. Com a aba escondida não anima (o resultado está no log). Se chegar outra com uma em curso,
+   * a atual some depressa e só a mais nova segue (a fila guarda no máximo 1).
    */
   rolar(dados: DadoPedido[], seed: number) {
-    if (!dados.length || document.hidden) return;
-    this.fila.push({ dados, seed });
-    if (this.fila.length > 3) this.fila.splice(1, this.fila.length - 3);
-    if (!this.rodando) void this.proxima();
+    if (!dados.length || document.hidden || this.perdido || this.destruido) return;
+    this.fila = [{ dados, seed }];
+    if (this.rodando) this.rapido = true;
+    else void this.proxima();
   }
 
   private limpar() {
@@ -164,14 +204,36 @@ export class Palco {
     this.ativos = [];
   }
 
+  /** Toca a fila até esvaziar; qualquer erro (ou perda de contexto) é engolido e a fila segue. */
   private async proxima(): Promise<void> {
-    const item = this.fila[0];
-    if (!item) { this.rodando = false; this.limpar(); this.renderer.render(this.cena, this.camera); return; }
+    if (this.rodando) return;
     this.rodando = true;
+    try {
+      while (!this.destruido) {
+        const item = this.fila.shift();
+        if (!item) break;
+        this.rapido = false;
+        try { await this.tocar(item); }
+        catch (e) { console.warn('[dados 3D]', e); }
+        finally { this.limpar(); }
+      }
+    } finally {
+      this.rodando = false;
+      this.rapido = false;
+      this.cancelarAnim = null;
+      if (!this.destruido) {
+        this.quadroLimpo(); // fim: nenhum dado nem sombra fica desenhado
+        if (this.fila.length && !document.hidden && !this.perdido) void this.proxima();
+      }
+    }
+  }
+
+  private async tocar(item: { dados: DadoPedido[]; seed: number }): Promise<void> {
+    if (this.perdido || document.hidden) return;
     this.limpar();
-    let plano;
-    try { plano = planejar(item.dados, item.seed >>> 0, this.area); }
-    catch (e) { console.warn('[dados 3D]', e); this.fila.shift(); return this.proxima(); }
+    const plano = planejar(item.dados, item.seed >>> 0, this.area);
+    this.chao.visible = true;
+    (this.chao.material as ShadowMaterial).opacity = SOMBRA;
     this.ativos = item.dados.map((d, i) => {
       const grupo = new Group();
       const m = malha(modelo(d.lados), d.estilo);
@@ -185,36 +247,56 @@ export class Palco {
     });
     const inicio = performance.now();
     const fimAnim = (plano.quadros.length / QUADROS_POR_S) * 1000;
+    let completa = false;
     await new Promise<void>((res) => {
+      let acabou = false, inicioRapido = -1;
+      const fim = () => { if (!acabou) { acabou = true; res(); } };
+      this.cancelarAnim = () => { completa = false; fim(); };
+      // qualquer erro num quadro encerra esta rolagem (antes a promessa nunca resolvia e a fila de dados travava)
       const tick = (agora: number) => {
-        const t = agora - inicio;
-        const q = plano.quadros[Math.min(plano.quadros.length - 1, Math.floor((t / 1000) * QUADROS_POR_S))];
-        this.ativos.forEach((a, i) => { const s = q[i]; a.grupo.position.set(s[0], s[1], s[2]); a.grupo.quaternion.set(s[3], s[4], s[5], s[6]); });
-        // depois de parar, fica um pouco à vista e some
+        try { quadro(agora); } catch (e) { console.warn('[dados 3D] quadro', e); fim(); }
+      };
+      const quadro = (agora: number) => {
+        if (acabou) return;
+        // o carimbo do requestAnimationFrame é o início do quadro e pode vir ANTES de `inicio` (performance.now()):
+        // sem o piso em 0 o índice dava -1, o quadro vinha undefined e a animação morria no primeiro tick
+        const t = Math.max(0, agora - inicio);
+        const q = plano.quadros[Math.max(0, Math.min(plano.quadros.length - 1, Math.floor((t / 1000) * QUADROS_POR_S)))];
+        if (q) this.ativos.forEach((a, i) => { const s = q[i]; if (s) { a.grupo.position.set(s[0], s[1], s[2]); a.grupo.quaternion.set(s[3], s[4], s[5], s[6]); } });
+        // depois de parar, fica um pouco à vista e some; a sombra some junto com os dados
         const sumindo = t - fimAnim - PERMANECE_MS;
-        if (sumindo > 0) {
-          const op = Math.max(0, 1 - sumindo / SUMIR_MS);
+        let op = sumindo > 0 ? Math.max(0, 1 - sumindo / SUMIR_MS) : 1;
+        if (this.rapido) {
+          if (inicioRapido < 0) inicioRapido = agora;
+          op = Math.min(op, Math.max(0, 1 - (agora - inicioRapido) / SUMIR_RAPIDO_MS));
+        }
+        if (op < 1) {
           this.ativos.forEach((a, i) => a.materiais.forEach((m) => { m.opacity = (item.dados[i].descartado ? 0.45 : 1) * op; }));
+          (this.chao.material as ShadowMaterial).opacity = SOMBRA * op;
         }
         this.renderer.render(this.cena, this.camera);
-        if (sumindo < SUMIR_MS) requestAnimationFrame(tick); else res();
+        if (op > 0) requestAnimationFrame(tick); else { completa = !this.rapido; fim(); }
       };
       requestAnimationFrame(tick);
     });
-    if (import.meta.env.DEV) {
+    this.cancelarAnim = null;
+    if (completa && import.meta.env.DEV) {
       // conferência em desenvolvimento: o que cada dado mostrou ao parar, lido da posição final + correção
       const fim = plano.quadros[plano.quadros.length - 1];
       const w = window as unknown as { __mesaDados?: unknown[] };
       (w.__mesaDados ??= []).push({ ms: Math.round(fimAnim), tentativa: plano.tentativa,
         dados: item.dados.map((d, i) => ({ d: d.lados, pedido: d.valor, mostrado: valorMostrado(d.lados, fim[i], plano.correcoes[i]).valor })) });
     }
-    this.fila.shift();
-    return this.proxima();
   }
 
   destruir() {
+    this.destruido = true;
     this.fila = [];
+    this.cancelarAnim?.();
     this.obs.disconnect();
+    document.removeEventListener('visibilitychange', this.aoMudarVisibilidade);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.aoPerderContexto);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.aoRestaurarContexto);
     this.limpar();
     this.renderer.dispose();
     this.renderer.domElement.remove();

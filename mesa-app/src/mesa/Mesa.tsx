@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Snapshot } from '../conector/regras';
 import type { Canal } from '../sala/canal';
-import { gridOf, iniciais, setorSvg, snap, tokenDiameter, type Light, type MapRow, type Token } from './tipos';
-import { useTiles, useTokenImages } from './tiles';
+import { gridOf, snap, tokenDiameter, type Light, type MapRow, type Token } from './tipos';
+import { useTokenImages } from './tiles';
+import { Alcances, BotoesPortas, CamadaTiles, Escuridao, Grade, Luzes, Paredes, PortasLinha, TokenView, useEstavel, useTilesVersao } from './camadas';
 import { distPointSeg, segments, stopPoint, type Door, type P, type Wall } from './geo';
 import { FERRAMENTAS, useDesenho, type Ferramenta, type NovaParede } from './desenho';
 import { BarraNevoa, usePincelNevoa, type OpcoesNevoa } from './ferramentaNevoa';
@@ -49,10 +50,12 @@ export function Mesa(props: Props) {
   const { map, tokens, walls, doors, lights, userId, isGm, sel, onSelect, onMove, canal, centerRef, visao } = props;
   const vpRef = useRef<HTMLDivElement>(null);
   const [vp, setVp] = useState({ w: 0, h: 0 });
+  // `view` = última câmera confirmada no React (escala, faixa de tiles, rótulo de zoom);
+  // `viewRef` = câmera ao vivo (pan/zoom em andamento) — é ela que vale para toWorld e para o transform do mundo.
   const [view, setView] = useState<View>({ x: 0, y: 0, s: 1 });
-  const viewRef = useRef(view);
-  viewRef.current = view;
-  const tiles = useTiles(map);
+  const viewRef = useRef<View>(view);
+  const mundoRef = useRef<HTMLDivElement>(null);
+  const { tiles, versao: versaoTiles } = useTilesVersao(map);
   const grid = gridOf(map);
   const images = useTokenImages(tokens.flatMap((t) => (t.image_path ? [t.image_path] : [])));
   const [tool, setTool] = useState<Ferramenta>('selecionar');
@@ -101,12 +104,61 @@ export function Mesa(props: Props) {
     return () => ro.disconnect();
   }, []);
 
+  const vpDim = useRef(vp);
+  vpDim.current = vp;
+
+  // ───────────── câmera: transform direto no DOM, estado do React só ao confirmar ─────────────
+  const quadro = useRef(0);
+  const querCommit = useRef(false);
+  const timerPan = useRef(0);
+  const atualizaCentro = useCallback(() => {
+    const v = viewRef.current, d = vpDim.current;
+    centerRef.current = { x: (d.w / 2 - v.x) / v.s, y: (d.h / 2 - v.y) / v.s };
+  }, [centerRef]);
+  const aplicar = useCallback(() => {
+    const v = viewRef.current;
+    if (mundoRef.current) mundoRef.current.style.transform = `translate(${v.x}px, ${v.y}px) scale(${v.s})`;
+    atualizaCentro();
+  }, [atualizaCentro]);
+  /** confirma a câmera ao vivo no estado do React (só re-renderiza se algo mudou) */
+  const confirmar = useCallback(() => {
+    setView((o) => { const v = viewRef.current; return o.x === v.x && o.y === v.y && o.s === v.s ? o : v; });
+  }, []);
+  /** nova câmera: o transform vai no próximo quadro; `commitar` também confirma no estado nesse quadro (zoom) */
+  const definirView = useCallback((v: View, commitar: boolean) => {
+    viewRef.current = v;
+    atualizaCentro();
+    if (commitar) querCommit.current = true;
+    if (quadro.current) return;
+    quadro.current = requestAnimationFrame(() => {
+      quadro.current = 0;
+      aplicar();
+      if (querCommit.current) {
+        querCommit.current = false;
+        if (timerPan.current) { clearTimeout(timerPan.current); timerPan.current = 0; }
+        confirmar();
+      }
+    });
+  }, [aplicar, atualizaCentro, confirmar]);
+  /** pan: não re-renderiza por movimento; confirma no máximo a cada ~150 ms (para os tiles novos aparecerem) e ao soltar */
+  const confirmarPan = useCallback((agora: boolean) => {
+    if (agora) {
+      if (timerPan.current) { clearTimeout(timerPan.current); timerPan.current = 0; }
+      confirmar();
+    } else if (!timerPan.current) {
+      timerPan.current = window.setTimeout(() => { timerPan.current = 0; confirmar(); }, 150);
+    }
+  }, [confirmar]);
+  useEffect(() => () => { cancelAnimationFrame(quadro.current); clearTimeout(timerPan.current); }, []);
+  // todo render reaplica a câmera ao vivo (o transform não vai no style do React, para um render no meio do pan não o desfazer)
+  useLayoutEffect(() => { aplicar(); });
+
   const escalaMin = vp.w && vp.h ? Math.min(vp.w / map.width, vp.h / map.height) * 0.25 : 0.01;
   const fit = useCallback(() => {
     if (!vp.w || !vp.h) return; // sem altura (página oculta ao montar) a escala daria 0
     const s = Math.min(vp.w / map.width, vp.h / map.height) * 0.95;
-    setView({ s, x: (vp.w - map.width * s) / 2, y: (vp.h - map.height * s) / 2 });
-  }, [vp.w, vp.h, map.width, map.height]);
+    definirView({ s, x: (vp.w - map.width * s) / 2, y: (vp.h - map.height * s) / 2 }, true);
+  }, [vp.w, vp.h, map.width, map.height, definirView]);
 
   const enquadrado = useRef<string | null>(null);
   useEffect(() => {
@@ -121,14 +173,13 @@ export function Mesa(props: Props) {
     return [(cx - r.left - v.x) / v.s, (cy - r.top - v.y) / v.s];
   }, []);
 
-  centerRef.current = { x: (vp.w / 2 - view.x) / view.s, y: (vp.h / 2 - view.y) / view.s };
+  atualizaCentro();
 
   const zoomAt = useCallback((sx: number, sy: number, factor: number) => {
-    setView((v) => {
-      const s = Math.min(ESCALA_MAX, Math.max(escalaMin, v.s * factor));
-      return { s, x: sx - (sx - v.x) * (s / v.s), y: sy - (sy - v.y) * (s / v.s) };
-    });
-  }, [escalaMin]);
+    const v = viewRef.current;
+    const s = Math.min(ESCALA_MAX, Math.max(escalaMin, v.s * factor));
+    definirView({ s, x: sx - (sx - v.x) * (s / v.s), y: sy - (sy - v.y) * (s / v.s) }, true);
+  }, [escalaMin, definirView]);
 
   useEffect(() => {
     const el = vpRef.current;
@@ -151,7 +202,7 @@ export function Mesa(props: Props) {
 
   function selecionarEm(p: P) {
     if (!isGm) { onSelect(null); return; }
-    const tol = 8 / view.s;
+    const tol = 8 / viewRef.current.s;
     const porta = doors.find((d) => distPointSeg(p, d.points[0], d.points[1]) <= tol);
     if (porta) { onSelect({ kind: 'door', id: porta.id }); return; }
     const parede = walls.find((w) => segments(w).some(([a, b]) => distPointSeg(p, a, b) <= tol));
@@ -195,7 +246,8 @@ export function Mesa(props: Props) {
       const d = Math.hypot(a.x - b.x, a.y - b.y), mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
       const r = vpRef.current!.getBoundingClientRect();
       const p = pinca.current;
-      setView((v) => ({ ...v, x: v.x + mx - p.mx, y: v.y + my - p.my }));
+      const v = viewRef.current;
+      definirView({ ...v, x: v.x + mx - p.mx, y: v.y + my - p.my }, true);
       zoomAt(mx - r.left, my - r.top, d / p.d);
       pinca.current = { d, mx, my };
       return;
@@ -204,7 +256,9 @@ export function Mesa(props: Props) {
     if (!p) return;
     if (!p.moved && Math.hypot(e.clientX - p.x, e.clientY - p.y) < 3) return;
     p.moved = true;
-    setView((v) => ({ ...v, x: p.vx + e.clientX - p.x, y: p.vy + e.clientY - p.y }));
+    // sem setView por movimento: só o transform (próximo quadro); o estado é confirmado de tempos em tempos e ao soltar
+    definirView({ ...viewRef.current, x: p.vx + e.clientX - p.x, y: p.vy + e.clientY - p.y }, false);
+    confirmarPan(false);
   }
   function fundoUp(e: React.PointerEvent) {
     if (desenhoPtr.current === e.pointerId) {
@@ -215,6 +269,7 @@ export function Mesa(props: Props) {
     const tinha = ponteiros.current.delete(e.pointerId);
     if (ponteiros.current.size < 2) pinca.current = null;
     if (tinha && pan.current && !pan.current.moved && ferramenta === 'selecionar') selecionarEm(toWorld(e.clientX, e.clientY));
+    if (pan.current?.moved) confirmarPan(true);
     pan.current = null;
   }
 
@@ -328,6 +383,13 @@ export function Mesa(props: Props) {
     props.onMoveLight(l.id, c.x, c.y);
   }
 
+  // handlers com identidade estável: os componentes memoizados (tokens, luzes, portas) não re-renderizam à toa
+  const tokenDownE = useEstavel(tokenDown), tokenMoveE = useEstavel(tokenMove), tokenUpE = useEstavel(tokenUp);
+  const tokenCancelE = useCallback(() => { drag.current = null; setLocal(null); }, []);
+  const luzDownE = useEstavel(luzDown), luzMoveE = useEstavel(luzMove), luzUpE = useEstavel(luzUp);
+  const luzCancelE = useCallback(() => { luzDrag.current = null; setLuzLocal(null); }, []);
+  const alternarPortaE = useEstavel((d: Door) => props.onToggleDoor(d));
+
   // teclado
   function onKey(e: React.KeyboardEvent) {
     if (e.key === ' ') { espaco.current = true; e.preventDefault(); return; }
@@ -349,29 +411,18 @@ export function Mesa(props: Props) {
   }
 
   // ───────────── tiles visíveis ─────────────
+  // faixa em unidades de tile (já é grosseira: só muda ao cruzar a borda de um tile) e sobra quantizada em potência de 2
+  // (≥ 1 px de tela), para pan/zoom pequenos não invalidarem a camada de tiles
   const topo = map.levels - 1;
   const nivel = Math.min(topo, Math.max(0, Math.floor(Math.log2(1 / view.s))));
-  const sobra = 1 / view.s;
-  function tilesDo(level: number, todos: boolean) {
-    if (!tiles) return null;
-    const T = map.tile_size * 2 ** level;
-    const cols = Math.ceil(map.width / T), rows = Math.ceil(map.height / T);
-    let x0 = 0, y0 = 0, x1 = cols - 1, y1 = rows - 1;
-    if (!todos) {
-      x0 = Math.max(0, Math.floor(-view.x / view.s / T));
-      y0 = Math.max(0, Math.floor(-view.y / view.s / T));
-      x1 = Math.min(cols - 1, Math.floor((vp.w - view.x) / view.s / T));
-      y1 = Math.min(rows - 1, Math.floor((vp.h - view.y) / view.s / T));
-    }
-    const out = [];
-    for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) {
-      const src = tiles.get(level, tx, ty);
-      if (!src) continue;
-      out.push(<img key={`${level}/${tx}_${ty}`} src={src} alt="" draggable={false} className="tile"
-        style={{ left: tx * T, top: ty * T, width: Math.min(T, map.width - tx * T) + sobra, height: Math.min(T, map.height - ty * T) + sobra }} />);
-    }
-    return out;
-  }
+  const sobra = 2 ** Math.ceil(Math.log2(1 / view.s));
+  const Tn = map.tile_size * 2 ** nivel;
+  const faixa = {
+    x0: Math.max(0, Math.floor(-view.x / view.s / Tn)),
+    y0: Math.max(0, Math.floor(-view.y / view.s / Tn)),
+    x1: Math.min(Math.ceil(map.width / Tn) - 1, Math.floor((vp.w - view.x) / view.s / Tn)),
+    y1: Math.min(Math.ceil(map.height / Tn) - 1, Math.floor((vp.h - view.y) / view.s / Tn)),
+  };
 
   // prévia do caminho do token arrastado (vermelho = parede no caminho)
   let caminho: React.ReactNode = null;
@@ -398,101 +449,38 @@ export function Mesa(props: Props) {
         onPointerDown={fundoDown} onPointerMove={fundoMove} onPointerUp={fundoUp} onPointerCancel={fundoUp} onPointerLeave={() => pincel.sair()}
         onKeyDown={onKey} onKeyUp={(e) => { if (e.key === ' ') espaco.current = false; }}
         onDoubleClick={(e) => e.preventDefault()} onContextMenu={(e) => { if (desenho.desenhando) { e.preventDefault(); desenho.key({ key: 'Enter' }); } }}>
-        <div className="mesa-mundo" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.s})`, width: map.width, height: map.height }}>
-          {tilesDo(topo, true)}
-          {nivel < topo && tilesDo(nivel, false)}
+        <div ref={mundoRef} className="mesa-mundo" style={{ width: map.width, height: map.height }}>
+          {tiles && <CamadaTiles tiles={tiles} versao={versaoTiles} largura={map.width} altura={map.height} tamTile={map.tile_size} level={topo} todos
+            x0={0} y0={0} x1={0} y1={0} sobra={sobra} />}
+          {tiles && nivel < topo && <CamadaTiles tiles={tiles} versao={versaoTiles} largura={map.width} altura={map.height} tamTile={map.tile_size} level={nivel} todos={false}
+            x0={faixa.x0} y0={faixa.y0} x1={faixa.x1} y1={faixa.y1} sobra={sobra} />}
           {grid.type === 'square' && grid.size >= 4 && (
-            <svg className="grade" width={map.width} height={map.height} aria-hidden="true">
-              <defs>
-                <pattern id={`g-${map.id}`} width={grid.size} height={grid.size} patternUnits="userSpaceOnUse" x={grid.offsetX} y={grid.offsetY}>
-                  <path d={`M ${grid.size} 0 L 0 0 0 ${grid.size}`} fill="none" stroke={grid.color} strokeOpacity={grid.opacity} strokeWidth={Math.max(w1, grid.size / 200)} />
-                </pattern>
-              </defs>
-              <rect width={map.width} height={map.height} fill={`url(#g-${map.id})`} />
-            </svg>
+            <Grade mapId={map.id} largura={map.width} altura={map.height} tam={grid.size} offsetX={grid.offsetX} offsetY={grid.offsetY}
+              cor={grid.color} opacidade={grid.opacity} traco={Math.max(w1, grid.size / 200)} />
           )}
-          {!isGm && visao.escuro && (
-            // escuro: fora da visão atual o mapa (já recortado no servidor ao que foi explorado) fica apagado
-            <svg className="escuridao" width={map.width} height={map.height} aria-hidden="true">
-              <path d={`M0 0H${map.width}V${map.height}H0Z${visao.atual}`} fillRule="evenodd" />
-            </svg>
-          )}
-          {isGm && (map.darkness || lights.length > 0 || tokens.some((t) => t.light > 0)) && (
-            <svg className="alcances" width={map.width} height={map.height} aria-hidden="true">
-              {lights.map((l) => {
-                const p = luzLocal?.id === l.id ? luzLocal : l;
-                return <path key={l.id} className={l.enabled ? 'alcance-luz' : 'alcance-luz apagada'} d={setorSvg(p.x, p.y, l.radius * grid.size, l.angle, l.direction)}
-                  style={{ '--cor': l.color } as React.CSSProperties} strokeWidth={2 * w1} strokeDasharray={`${8 * w1} ${6 * w1}`} />;
-              })}
-              {tokens.filter((t) => t.light > 0).map((t) => (
-                <path key={t.id} className="alcance-luz" d={setorSvg(t.x, t.y, t.light * grid.size, t.light_angle, t.light_dir)}
-                  style={{ '--cor': '#ffd27a' } as React.CSSProperties} strokeWidth={2 * w1} strokeDasharray={`${8 * w1} ${6 * w1}`} />
-              ))}
-            </svg>
-          )}
+          {!isGm && visao.escuro && <Escuridao largura={map.width} altura={map.height} atual={visao.atual} />}
+          {isGm && <Alcances largura={map.width} altura={map.height} lights={lights} tokens={tokens} luzLocal={luzLocal} celula={grid.size} escuro={map.darkness} w1={w1} />}
           {isGm && nevoa.mascara && (
             <div ref={camadaNevoa} className="nevoa-mestre" style={{ width: nevoa.mascara.w * ESCALA, height: nevoa.mascara.h * ESCALA }} />
           )}
           <svg className="camada-paredes" width={map.width} height={map.height} aria-hidden="true">
-            {isGm && walls.map((w) => {
-              const cls = ['parede', !w.blocks_move && 'sem-mov', !w.blocks_light && 'sem-luz', sel?.kind === 'wall' && sel.id === w.id && 'sel'].filter(Boolean).join(' ');
-              const pts = w.points.map((q) => q.join(',')).join(' ');
-              return w.closed
-                ? <polygon key={w.id} className={`${cls}${w.filled ? ' cheia' : ''}`} points={pts} strokeWidth={3 * w1} />
-                : <polyline key={w.id} className={cls} points={pts} fill="none" strokeWidth={3 * w1} />;
-            })}
-            {doors.map((d) => (
-              <line key={d.id} className={`porta ${d.open ? 'aberta' : 'fechada'}${sel?.kind === 'door' && sel.id === d.id ? ' sel' : ''}`}
-                x1={d.points[0][0]} y1={d.points[0][1]} x2={d.points[1][0]} y2={d.points[1][1]}
-                strokeWidth={(d.open ? 3 : 6) * w1} strokeDasharray={d.open ? `${6 * w1} ${5 * w1}` : undefined} />
-            ))}
+            {isGm && <Paredes walls={walls} selId={sel?.kind === 'wall' ? sel.id : null} w1={w1} />}
+            <PortasLinha doors={doors} selId={sel?.kind === 'door' ? sel.id : null} w1={w1} />
             {caminho}
             {emNevoa ? pincel.previa : desenho.previa}
           </svg>
-          {doors.map((d) => {
-            const mx = (d.points[0][0] + d.points[1][0]) / 2, my = (d.points[0][1] + d.points[1][1]) / 2;
-            const tam = 22 / view.s;
-            return (
-              <button key={d.id} type="button" className={`porta-botao ${d.open ? 'aberta' : 'fechada'}`} disabled={!isGm || ferramenta !== 'selecionar'}
-                aria-label={`Porta ${d.open ? 'aberta' : 'fechada'}${isGm ? ' — clique para ' + (d.open ? 'fechar' : 'abrir') : ''}`}
-                style={{ left: mx - tam / 2, top: my - tam / 2, width: tam, height: tam, fontSize: tam * 0.6 }}
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={(e) => { e.stopPropagation(); if (isGm) props.onToggleDoor(d); }}>
-                {d.open ? '◫' : '▮'}
-              </button>
-            );
-          })}
-          {isGm && lights.map((l) => {
-            const p = luzLocal?.id === l.id ? luzLocal : l;
-            const tam = 26 / view.s;
-            const s = sel?.kind === 'light' && sel.id === l.id;
-            return (
-              <div key={l.id} role="button" tabIndex={-1} className={`luz-icone${l.enabled ? '' : ' apagada'}${s ? ' sel' : ''}`}
-                aria-label={`Luz ${l.angle >= 360 ? 'radial' : 'focal'} de ${l.radius} células${l.enabled ? '' : ' (apagada)'}`}
-                style={{ left: p.x - tam / 2, top: p.y - tam / 2, width: tam, height: tam, fontSize: tam * 0.62, '--cor': l.color } as React.CSSProperties}
-                onPointerDown={(e) => luzDown(e, l)} onPointerMove={(e) => luzMove(e, l)} onPointerUp={(e) => luzUp(e, l)}
-                onPointerCancel={() => { luzDrag.current = null; setLuzLocal(null); }}>
-                ✹
-              </div>
-            );
-          })}
+          <BotoesPortas doors={doors} isGm={isGm} desabilitado={!isGm || ferramenta !== 'selecionar'} esc={view.s} onToggle={alternarPortaE} />
+          {isGm && <Luzes lights={lights} luzLocal={luzLocal} selId={sel?.kind === 'light' ? sel.id : null} esc={view.s}
+            onDown={luzDownE} onMove={luzMoveE} onUp={luzUpE} onCancel={luzCancelE} />}
           {tokens.map((t) => {
             const pos = local?.id === t.id ? local : remotos[t.id] ?? t;
-            const d = tokenDiameter(map, t);
             const img = t.image_path ? images[t.image_path] : undefined;
-            const meu = t.controlled_by === userId;
-            const cls = ['token', t.hidden && 'oculto', sel?.kind === 'token' && sel.id === t.id && 'selecionado', meu && 'meu', canMove(t) && 'movel', local?.id === t.id && 'arrastando']
-              .filter(Boolean).join(' ');
+            const snapT = t.room_character_id ? props.snaps?.get(t.room_character_id) : undefined;
             return (
-              <div key={t.id} className={cls} role="button" aria-pressed={sel?.kind === 'token' && sel.id === t.id}
-                aria-label={`${t.name}${t.hidden ? ' (oculto)' : ''}${meu ? ' (seu)' : ''}`}
-                style={{ left: pos.x - d / 2, top: pos.y - d / 2, width: d, height: d, '--cor': t.color, '--borda': `${Math.max(2 / view.s, d * 0.05)}px` } as React.CSSProperties}
-                onPointerDown={(e) => tokenDown(e, t)} onPointerMove={(e) => tokenMove(e, t)}
-                onPointerUp={(e) => tokenUp(e, t)} onPointerCancel={() => { drag.current = null; setLocal(null); }}>
-                {img ? <img src={img} alt="" draggable={false} /> : <span style={{ fontSize: d * 0.36 }}>{iniciais(t.name)}</span>}
-                <span className="token-nome" style={{ fontSize: 12 / view.s, top: d + 3 / view.s }}>{t.name}</span>
-                {t.room_character_id && props.snaps?.get(t.room_character_id) && <BarrasToken s={props.snaps.get(t.room_character_id)!} d={d} esc={view.s} />}
-              </div>
+              <TokenView key={t.id} t={t} x={pos.x} y={pos.y} d={tokenDiameter(map, t)} img={img} meu={t.controlled_by === userId}
+                selecionado={sel?.kind === 'token' && sel.id === t.id} movel={canMove(t)} arrastando={local?.id === t.id} esc={view.s}
+                pvMax={snapT?.pv.max} pvAtual={snapT?.pv.atual} estMax={snapT?.estresse.max} estAtual={snapT?.estresse.atual}
+                onDown={tokenDownE} onMove={tokenMoveE} onUp={tokenUpE} onCancel={tokenCancelE} />
             );
           })}
         </div>
@@ -523,19 +511,5 @@ export function Mesa(props: Props) {
         <button type="button" className="btn btn-mini" onClick={fit}>Enquadrar</button>
       </div>
     </div>
-  );
-}
-
-/** PV restantes e Estresse marcado, finos, acima do token ligado a um personagem. */
-function BarrasToken({ s, d, esc }: { s: Snapshot; d: number; esc: number }) {
-  const pvRest = Math.max(0, s.pv.max - s.pv.atual);
-  const h = Math.max(3 / esc, d * 0.06);
-  const fr = (a: number, b: number) => `${b > 0 ? Math.min(100, Math.max(0, (a / b) * 100)) : 0}%`;
-  return (
-    <span className="token-barras" style={{ top: -h * 2.6, height: h * 2 + 1 / esc, gap: 1 / esc }}
-      aria-label={`PV ${pvRest} de ${s.pv.max}; Estresse ${s.estresse.atual} de ${s.estresse.max}`} role="img">
-      <span className="barra barra-pv"><span style={{ width: fr(pvRest, s.pv.max) }} /></span>
-      <span className="barra barra-estresse"><span style={{ width: fr(s.estresse.atual, s.estresse.max) }} /></span>
-    </span>
   );
 }

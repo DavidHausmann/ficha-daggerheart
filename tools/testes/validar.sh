@@ -1,5 +1,5 @@
 #!/bin/sh
-# Etapa 8: validação completa da mesa no projeto mesa-teste (contas e personagens fictícios).
+# Etapa 8 (+ patch 10): validação completa da mesa no projeto mesa-teste (contas e personagens fictícios).
 # Roda todas as baterias, confere que a ficha publicada não foi tocada e que a mesa compila.
 # Uso: sh tools/testes/validar.sh
 cd "$(dirname "$0")/../.." || exit 1
@@ -27,6 +27,7 @@ rodar "Etapa 4c chat, presença, rolagens"      node tools/testes/etapa4c.cjs
 rodar "Etapa 5  Conector (banco)"              node tools/testes/etapa5.cjs
 rodar "Etapa 6  HUD"                           node tools/testes/etapa6.cjs
 rodar "Etapa 7  dados 3D (motor)"              node tools/testes/etapa7.cjs
+rodar "Patch 10 luz através da névoa e memória" node tools/testes/etapa10a.cjs
 
 # isolamento: a ficha publicada (arquivos da raiz) não pode ter mudado
 if git diff --quiet HEAD -- index.html owlbear-combate.js owlbear-combate-bridge.js assets 2>/dev/null; then
