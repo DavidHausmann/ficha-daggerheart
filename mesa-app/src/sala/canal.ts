@@ -7,8 +7,9 @@ export type Conn = 'conectando' | 'conectado' | 'reconectando' | 'desconectado';
 /** Eventos efêmeros (Broadcast). O estado persistente vem do banco (Postgres Changes). */
 /** 'nevoa-alterada' e 'paredes-alteradas' são enviados pelo próprio banco (gatilhos), não pelos clientes. */
 /** 'regua', 'ping' e 'cursor' são sinais de mesa (~15 Hz no máximo); 'anotacoes-recarregar': o mestre ocultou um modelo. */
+/** 'notas-recarregar': uma nota mudou de visibilidade (quem deixou de vê-la não recebe o UPDATE). */
 export const BROADCASTS = ['sala-alterada', 'tokens-recarregar', 'arrasto', 'arrasto-fim', 'nevoa-alterada', 'paredes-alteradas', 'visao-alterada', 'personagens-alterados',
-  'regua', 'ping', 'cursor', 'anotacoes-recarregar'] as const;
+  'regua', 'ping', 'cursor', 'anotacoes-recarregar', 'notas-recarregar'] as const;
 export type Broadcast = (typeof BROADCASTS)[number];
 
 export interface Canal {
@@ -49,7 +50,7 @@ export function useCanal(roomId: string, userId: string, onResync: () => void): 
     });
     const filter = `room_id=eq.${roomId}`;
     ch.on('postgres_changes', { event: '*', schema: 'public', table: 'room_members', filter }, (p) => emit('pg:room_members', p));
-    for (const table of ['maps', 'tokens', 'walls', 'doors', 'lights', 'drawings', 'templates', 'messages', 'rolls', 'room_characters', 'character_snapshots', 'sheet_events']) {
+    for (const table of ['maps', 'tokens', 'walls', 'doors', 'lights', 'drawings', 'templates', 'notes', 'messages', 'rolls', 'room_characters', 'character_snapshots', 'sheet_events']) {
       ch.on('postgres_changes', { event: 'INSERT', schema: 'public', table, filter }, (p) => emit(`pg:${table}`, p));
       ch.on('postgres_changes', { event: 'UPDATE', schema: 'public', table, filter }, (p) => emit(`pg:${table}`, p));
       // DELETE não passa por filtro (só a chave chega); quem não tem o id localmente ignora.

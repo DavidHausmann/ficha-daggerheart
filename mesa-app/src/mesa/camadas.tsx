@@ -194,7 +194,9 @@ export const BotoesPortas = memo(function BotoesPortas({ doors, isGm, desabilita
           <button key={d.id} type="button" className={`porta-botao ${d.open ? 'aberta' : 'fechada'}`} disabled={desabilitado}
             aria-label={`Porta ${d.open ? 'aberta' : 'fechada'}${isGm ? ' — clique para ' + (d.open ? 'fechar' : 'abrir') : ''}`}
             style={{ left: mx - tam / 2, top: my - tam / 2, width: tam, height: tam, fontSize: tam * 0.6 }}
-            onPointerDown={(e) => e.stopPropagation()}
+            data-porta={d.id}
+            // botão direito passa adiante (menu de contexto da porta)
+            onPointerDown={(e) => { if (e.button === 0) e.stopPropagation(); }}
             onClick={(e) => { e.stopPropagation(); if (isGm) onToggle(d); }}>
             {d.open ? '◫' : '▮'}
           </button>
@@ -225,7 +227,7 @@ export const Luzes = memo(function Luzes({ lights, luzLocal, selId, esc, onDown,
         const tam = 26 / esc;
         const s = selId === l.id;
         return (
-          <div key={l.id} role="button" tabIndex={-1} className={`luz-icone${l.enabled ? '' : ' apagada'}${s ? ' sel' : ''}`}
+          <div key={l.id} data-luz={l.id} role="button" tabIndex={-1} className={`luz-icone${l.enabled ? '' : ' apagada'}${s ? ' sel' : ''}`}
             aria-label={`Luz ${l.angle >= 360 ? 'radial' : 'focal'} de ${l.radius} células${l.enabled ? '' : ' (apagada)'}`}
             style={{ left: p.x - tam / 2, top: p.y - tam / 2, width: tam, height: tam, fontSize: tam * 0.62, '--cor': l.color } as React.CSSProperties}
             onPointerDown={(e) => onDown(e, l)} onPointerMove={(e) => onMove(e, l)} onPointerUp={(e) => onUp(e, l)}
@@ -253,6 +255,10 @@ interface PropsToken {
   arrastando: boolean;
   /** escala da câmera (bordas, nome e barras ficam do mesmo tamanho na tela) */
   esc: number;
+  /** montado sobre uma montaria (desenhado em cima dela, um pouco menor) */
+  montado: boolean;
+  /** URLs das imagens dos anexos, na ordem de `t.anexos`, separadas por \n (texto: mantém o memo) */
+  anexosUrls?: string;
   /** barras do HUD (só quando o token está ligado a um personagem visível) */
   pvMax?: number; pvAtual?: number; estMax?: number; estAtual?: number;
   onDown: (e: React.PointerEvent, t: Token) => void;
@@ -262,15 +268,29 @@ interface PropsToken {
 }
 
 /** Token: re-renderiza só quando algo dele muda (todos os campos de Token são primitivos → comparação rasa). */
-export const TokenView = memo(function TokenView({ t, x, y, d, img, meu, selecionado, movel, arrastando, esc, pvMax, pvAtual, estMax, estAtual, onDown, onMove, onUp, onCancel }: PropsToken) {
-  const cls = ['token', t.hidden && 'oculto', selecionado && 'selecionado', meu && 'meu', movel && 'movel', arrastando && 'arrastando'].filter(Boolean).join(' ');
+export const TokenView = memo(function TokenView({ t, x, y, d, img, meu, selecionado, movel, arrastando, esc, montado, anexosUrls, pvMax, pvAtual, estMax, estAtual, onDown, onMove, onUp, onCancel }: PropsToken) {
+  const kind = t.kind ?? 'personagem';
+  const cls = ['token', `token-${kind}`, t.hidden && 'oculto', selecionado && 'selecionado', meu && 'meu', movel && !t.pinned && 'movel', arrastando && 'arrastando',
+    t.pinned && 'fixado', montado && 'montado'].filter(Boolean).join(' ');
+  // rotação só na arte (nome, barras e anel continuam retos)
+  const giro = t.rotation ? { transform: `rotate(${t.rotation}deg)` } : undefined;
+  const anexos = t.anexos ?? [];
+  const equip = anexos.length ? `; equipamentos: ${anexos.map((a) => a.nome).join(', ')}` : '';
   return (
-    <div className={cls} role="button" aria-pressed={selecionado}
-      aria-label={`${t.name}${t.hidden ? ' (oculto)' : ''}${meu ? ' (seu)' : ''}`}
+    <div className={cls} role="button" aria-pressed={selecionado} data-token={t.id}
+      aria-label={`${t.name}${kind === 'prop' ? ' (objeto)' : kind === 'montaria' ? ' (montaria)' : ''}${t.pinned ? ' (fixado)' : ''}${montado ? ' (montado)' : ''}${t.hidden ? ' (oculto)' : ''}${meu ? ' (seu)' : ''}${equip}`}
       style={{ left: x - d / 2, top: y - d / 2, width: d, height: d, '--cor': t.color, '--borda': `${Math.max(2 / esc, d * 0.05)}px` } as React.CSSProperties}
       onPointerDown={(e) => onDown(e, t)} onPointerMove={(e) => onMove(e, t)}
       onPointerUp={(e) => onUp(e, t)} onPointerCancel={onCancel}>
-      {img ? <img src={img} alt="" draggable={false} /> : <span style={{ fontSize: d * 0.36 }}>{iniciaisDe(t.name)}</span>}
+      {img ? <img src={img} alt="" draggable={false} style={giro} /> : <span style={{ fontSize: d * 0.36, ...giro }}>{iniciaisDe(t.name)}</span>}
+      {t.pinned && (
+        <span className="token-pino" style={{ width: 16 / esc, height: 16 / esc }} title="Fixado: não se move">
+          <svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M9 3h6l-1 6 3 3H7l3-3z" /><path d="M12 12v9" />
+          </svg>
+        </span>
+      )}
+      {anexos.length > 0 && <Anexos anexos={anexos} urls={anexosUrls} d={d} esc={esc} />}
       <span className="token-nome" style={{ fontSize: 12 / esc, top: d + 3 / esc }}>{t.name}</span>
       {pvMax !== undefined && <BarrasToken pvMax={pvMax} pvAtual={pvAtual!} estMax={estMax!} estAtual={estAtual!} d={d} esc={esc} />}
     </div>
@@ -284,9 +304,67 @@ export const TokenView = memo(function TokenView({ t, x, y, d, img, meu, selecio
 });
 
 function mesmoToken(a: Token, b: Token) {
-  for (const k of Object.keys(a) as (keyof Token)[]) if (a[k] !== b[k]) return false;
+  for (const k of Object.keys(a) as (keyof Token)[]) {
+    if (a[k] === b[k]) continue;
+    // anexos é uma lista (jsonb): cada recarga traz um array novo com o mesmo conteúdo
+    if (k === 'anexos' && JSON.stringify(a.anexos) === JSON.stringify(b.anexos)) continue;
+    return false;
+  }
   return true;
 }
+
+/** Equipamentos anexados: ícones pequenos em arco no lado esquerdo do token (imagem ou a inicial). */
+function Anexos({ anexos, urls, d, esc }: { anexos: Token['anexos']; urls?: string; d: number; esc: number }) {
+  const lista = urls ? urls.split('\n') : [];
+  const tam = Math.max(10 / esc, Math.min(20 / esc, d * 0.3));
+  const r = d / 2;
+  const passo = 24;
+  const ini = 180 - ((anexos.length - 1) * passo) / 2;
+  return (
+    <>
+      {anexos.map((a, i) => {
+        const ang = ((ini + i * passo) * Math.PI) / 180;
+        const url = lista[i] || undefined;
+        return (
+          <span key={i} className="token-anexo" title={a.nome} aria-hidden="true"
+            style={{ width: tam, height: tam, left: r + r * Math.cos(ang) - tam / 2, top: r + r * Math.sin(ang) - tam / 2, fontSize: tam * 0.55 }}>
+            {url ? <img src={url} alt="" draggable={false} /> : (a.nome.trim()[0] ?? '?').toUpperCase()}
+          </span>
+        );
+      })}
+    </>
+  );
+}
+
+// ───────────── notas fixadas no mapa ─────────────
+
+export interface NotaPino { id: string; x: number; y: number; title: string; visibility: string }
+
+interface PropsNotas {
+  notas: NotaPino[];
+  esc: number;
+  onAbrir: (id: string) => void;
+}
+
+/** Alfinetes das notas fixadas no mapa (clique abre a nota no painel Notas). */
+export const NotasMapa = memo(function NotasMapa({ notas, esc, onAbrir }: PropsNotas) {
+  const tam = 24 / esc;
+  return (
+    <>
+      {notas.map((n) => (
+        <button key={n.id} type="button" data-nota={n.id} className={`nota-pino vis-${n.visibility}`}
+          aria-label={`Nota: ${n.title}`} title={n.title}
+          style={{ left: n.x - tam / 2, top: n.y - tam, width: tam, height: tam, fontSize: tam * 0.6 }}
+          onPointerDown={(e) => { if (e.button === 0) e.stopPropagation(); }}
+          onClick={(e) => { e.stopPropagation(); onAbrir(n.id); }}>
+          <svg viewBox="0 0 24 24" width="100%" height="100%" fill="currentColor" stroke="#1a1622" strokeWidth="1.5" aria-hidden="true">
+            <path d="M5 3h14v14l-4 4H5z" /><path d="M15 21v-4h4" fill="none" />
+          </svg>
+        </button>
+      ))}
+    </>
+  );
+});
 
 /** PV restantes e Estresse marcado, finos, acima do token ligado a um personagem. */
 function BarrasToken({ pvMax, pvAtual, estMax, estAtual, d, esc }: { pvMax: number; pvAtual: number; estMax: number; estAtual: number; d: number; esc: number }) {

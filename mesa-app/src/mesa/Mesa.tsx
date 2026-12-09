@@ -1,9 +1,10 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Snapshot } from '../conector/regras';
 import type { Canal } from '../sala/canal';
 import { corDe, gridOf, snap, tokenDiameter, type Drawing, type Light, type MapRow, type Template, type TipoModelo, type Token } from './tipos';
 import { useTokenImages } from './tiles';
-import { Alcances, BotoesPortas, CamadaTiles, Escuridao, Grade, Luzes, Paredes, ParedesVisiveis, PortasLinha, TokenView, useEstavel, useTilesVersao } from './camadas';
+import { Alcances, BotoesPortas, CamadaTiles, Escuridao, Grade, Luzes, NotasMapa, Paredes, ParedesVisiveis, PortasLinha, TokenView, useEstavel, useTilesVersao, type NotaPino } from './camadas';
+import { MenuContexto, type AlvoMenu, type ConteudoMenu } from './MenuContexto';
 import { dist, distPointSeg, segments, stopPoint, type Door, type P, type Wall } from './geo';
 import { ehParede, FERRAMENTAS, MODOS_PAREDE, useDesenho, type Ferramenta, type NovaParede } from './desenho';
 import { BarraDesenho, CORES_ANOTACAO, Desenhos, distTraco, useTraco, type NovoDesenho, type OpcoesAnotacao } from './anotacoes';
@@ -13,6 +14,7 @@ import { BarraNevoa, usePincelNevoa, type OpcoesNevoa } from './ferramentaNevoa'
 import { ESCALA } from './nevoa';
 import type { Nevoa } from './useNevoa';
 import type { Visao } from './useVisao';
+import { MIME_ITEM } from './BarraBiblioteca';
 
 export type Sel = { kind: 'token' | 'wall' | 'door' | 'light' | 'drawing' | 'template'; id: string } | null;
 type ModeloPatch = Partial<Pick<Template, 'x' | 'y' | 'size' | 'direction' | 'color' | 'publico'>>;
@@ -55,6 +57,27 @@ interface Props {
   snaps?: Map<string, Snapshot>;
   /** centro da tela em coordenadas do mapa (onde novos tokens aparecem) */
   centerRef: React.MutableRefObject<{ x: number; y: number }>;
+  /** item da biblioteca escolhido na barra para “clicar no mapa para pôr” (null = nenhum) */
+  colocandoId?: string | null;
+  colocandoNome?: string;
+  /** item da biblioteca solto (arrastado da barra ou clique-para-pôr) no ponto (px do mapa), sobre um token ou no vazio; `livre` = Ctrl (sem encaixe) */
+  onSoltarItem?: (itemId: string, x: number, y: number, tokenId: string | null, livre: boolean, shift: boolean) => void;
+  onCancelarColocar?: () => void;
+  /** aviso curto para o usuário (ex.: objeto fixado) */
+  onAviso?: (texto: string) => void;
+  /** tokens selecionados além de `sel` (Ctrl/Shift + clique) */
+  selMais?: string[];
+  /** Ctrl/Shift + clique num token: soma (ou tira) da seleção */
+  onSelecionarMais?: (id: string) => void;
+  /** menu de contexto: título e itens para o alvo sob o ponteiro (ponto em px do mapa); sem itens = não abre */
+  menuDe?: (alvo: AlvoMenu, x: number, y: number) => ConteudoMenu;
+  /** Ctrl+C no token selecionado (mestre) */
+  onCopiarToken?: (id: string) => void;
+  /** Ctrl+V: cola o token copiado no ponto (px do mapa) */
+  onColar?: (x: number, y: number) => void;
+  /** notas fixadas neste mapa (alfinetes) */
+  notas?: NotaPino[];
+  onAbrirNota?: (id: string) => void;
 }
 
 type View = { x: number; y: number; s: number };
@@ -62,6 +85,8 @@ type Remoto = { x: number; y: number; fim?: number };
 const ESCALA_MAX = 6;
 const capturar = (el: Element, id: number) => { try { el.setPointerCapture(id); } catch { /* ponteiro já liberado */ } };
 const SEGURAR_CURSOR = 250; // ms segurando o botão direito para mostrar o cursor aos outros
+const SEGURAR_MENU = 500; // ms segurando o dedo num token (toque) para abrir o menu
+const SEM_ANEXOS: never[] = [];
 const INTERVALO_CURSOR = 66; // ~15 Hz
 const TAM_TOKEN_MIN = 0.5, TAM_TOKEN_MAX = 10;
 /** ferramentas que o jogador também usa */
@@ -78,7 +103,12 @@ export function Mesa(props: Props) {
   const mundoRef = useRef<HTMLDivElement>(null);
   const { tiles, versao: versaoTiles } = useTilesVersao(map);
   const grid = gridOf(map);
-  const images = useTokenImages(tokens.flatMap((t) => (t.image_path ? [t.image_path] : [])));
+  const images = useTokenImages(tokens.flatMap((t) => [
+    ...(t.image_path ? [t.image_path] : []),
+    ...(t.anexos ?? SEM_ANEXOS).flatMap((a) => (a.img ? [a.img] : [])),
+  ]));
+  const selMais = props.selMais;
+  const selMaisSet = useMemo(() => new Set(selMais ?? []), [selMais]);
   const [tool, setTool] = useState<Ferramenta>('selecionar');
   const ferramenta: Ferramenta = isGm || DE_TODOS.has(tool) ? tool : 'selecionar';
   const desenho = useDesenho({ map, walls, doors, tool: ferramenta, escala: view.s, onWall: props.onWall, onDoor: props.onDoor });
@@ -230,17 +260,26 @@ export function Mesa(props: Props) {
   const podeEditarModelo = (t: Template) => isGm || t.author === userId;
   const podeApagarDesenho = (d: Drawing) => isGm || d.author === userId;
 
-  function selecionarEm(p: P) {
+  /** objeto sob o ponto (fora tokens, luzes e alfinetes, que têm elemento próprio): porta, traço, parede e, com `comModelo`, modelo */
+  function acharEm(p: P, comModelo: boolean): Sel {
     const tol = 8 / viewRef.current.s;
     if (isGm) {
       const porta = doors.find((d) => distPointSeg(p, d.points[0], d.points[1]) <= tol);
-      if (porta) { onSelect({ kind: 'door', id: porta.id }); return; }
+      if (porta) return { kind: 'door', id: porta.id };
     }
     // traços por cima das paredes (o de cima primeiro); só o autor ou o mestre seleciona
     const traco = [...drawings].reverse().find((d) => podeApagarDesenho(d) && distTraco(p, d) <= Math.max(tol, d.width / 2 + 2 / viewRef.current.s));
-    if (traco) { onSelect({ kind: 'drawing', id: traco.id }); return; }
+    if (traco) return { kind: 'drawing', id: traco.id };
     const parede = isGm ? walls.find((w) => segments(w).some(([a, b]) => distPointSeg(p, a, b) <= tol)) : undefined;
-    onSelect(parede ? { kind: 'wall', id: parede.id } : null);
+    if (parede) return { kind: 'wall', id: parede.id };
+    if (comModelo) {
+      const m = [...templates].reverse().find((t) => podeEditarModelo(t) && dentroModelo(t, p, grid.size));
+      if (m) return { kind: 'template', id: m.id };
+    }
+    return null;
+  }
+  function selecionarEm(p: P) {
+    onSelect(acharEm(p, false));
   }
 
   /** paredes e portas: Shift ou Ctrl desligam o encaixe na grade */
@@ -268,12 +307,41 @@ export function Mesa(props: Props) {
   }
   function escolher(f: Ferramenta) {
     desenho.cancelar(); pincel.cancelar(); traco.cancelar(); modeloNovo.cancelar(); regua.cancelar();
+    medirLivre.current = false;
     setTool(f);
+  }
+
+  // ───────────── menu de contexto ─────────────
+  const [menu, setMenu] = useState<(ConteudoMenu & { x: number; y: number; k: number }) | null>(null);
+  /** “Medir daqui”: a régua segue o ponteiro e o próximo clique termina */
+  const medirLivre = useRef(false);
+  /** último ponto do ponteiro sobre o mapa (tela), para o Ctrl+V */
+  const ultimoCli = useRef<{ x: number; y: number } | null>(null);
+  function abrirMenu(alvo: AlvoMenu, cx: number, cy: number) {
+    const [x, y] = toWorld(cx, cy);
+    const c = props.menuDe?.(alvo, x, y) ?? { titulo: '', itens: [] };
+    const itens = [...c.itens];
+    if (alvo.kind === 'vazio') {
+      itens.push({ rotulo: 'Medir daqui', sep: itens.length > 0, acao: () => { escolher('regua'); regua.down([x, y], { ctrlKey: false }); medirLivre.current = true; } });
+    }
+    if (!itens.length) return;
+    setMenu({ titulo: c.titulo, itens, x: cx, y: cy, k: Date.now() });
+  }
+  const fecharMenu = useCallback((foco: boolean) => {
+    setMenu(null);
+    if (foco) vpRef.current?.focus({ preventScroll: true });
+  }, []);
+  /** teclado (tecla Menu ou Shift+F10): menu do token selecionado, ou do centro da tela */
+  function abrirMenuTeclado(selTok: Token | undefined) {
+    const r = vpRef.current!.getBoundingClientRect();
+    const v = viewRef.current;
+    if (selTok) abrirMenu({ kind: 'token', id: selTok.id }, r.left + v.x + selTok.x * v.s, r.top + v.y + selTok.y * v.s);
+    else abrirMenu({ kind: 'vazio' }, r.left + r.width / 2, r.top + r.height / 2);
   }
 
   // ───────────── botão direito: ping, ponto da régua, fim da parede ou cursor ─────────────
   const [pingLocal, setPingLocal] = useState<{ k: number; x: number; y: number } | null>(null);
-  const cursorHold = useRef<{ ptr: number; timer: number; ativo: boolean; ultimo: number; x: number; y: number } | null>(null);
+  const cursorHold = useRef<{ ptr: number; timer: number; ativo: boolean; ultimo: number; x: number; y: number; cx: number; cy: number } | null>(null);
   useEffect(() => () => clearTimeout(cursorHold.current?.timer), []);
 
   function enviarCursor(fim: boolean) {
@@ -283,7 +351,11 @@ export function Mesa(props: Props) {
     canal.send('cursor', { map_id: map.id, user: userId, nome: props.meuNome, x: h.x, y: h.y, fim } satisfies MsgCursor);
   }
 
-  /** prioridade (uma ação por clique): 1) Shift = ping; 2) régua medindo = ponto de passagem; 3) parede em andamento = termina; 4) segurar = cursor */
+  /**
+   * prioridade (uma ação por clique): 1) Shift = ping; 2) régua medindo = ponto de passagem; 3) parede em andamento = termina;
+   * 4) token, luz, porta ou alfinete sob o ponteiro = menu dele na hora (alfinete abre a nota);
+   * 5) resto do mapa: segurar parado = cursor; clique rápido = menu do que estiver ali (parede, traço, modelo) ou do espaço vazio
+   */
   function direitoDown(e: React.PointerEvent) {
     const [x, y] = toWorld(e.clientX, e.clientY);
     if (e.shiftKey) {
@@ -293,11 +365,18 @@ export function Mesa(props: Props) {
     }
     if (ferramenta === 'regua' && regua.medindo) { regua.ponto(); return; }
     if (desenho.desenhando) { desenho.key({ key: 'Enter' }); return; }
-    // TODO(entrega C): o menu de contexto do objeto sob o cursor (token, parede, porta, luz, desenho, modelo) entra aqui.
-    if ((e.target as Element).closest('.token, .luz-icone, .porta-botao')) return;
+    const el = (e.target as Element).closest?.('[data-token], [data-luz], [data-porta], [data-nota]');
+    if (el) {
+      const tok = el.getAttribute('data-token'), luz = el.getAttribute('data-luz'), porta = el.getAttribute('data-porta'), nota = el.getAttribute('data-nota');
+      if (nota) props.onAbrirNota?.(nota);
+      else if (tok) abrirMenu({ kind: 'token', id: tok }, e.clientX, e.clientY);
+      else if (luz) abrirMenu({ kind: 'light', id: luz }, e.clientX, e.clientY);
+      else if (porta) abrirMenu({ kind: 'door', id: porta }, e.clientX, e.clientY);
+      return;
+    }
     capturar(vpRef.current!, e.pointerId);
     clearTimeout(cursorHold.current?.timer);
-    const h = { ptr: e.pointerId, timer: 0, ativo: false, ultimo: 0, x, y };
+    const h = { ptr: e.pointerId, timer: 0, ativo: false, ultimo: 0, x, y, cx: e.clientX, cy: e.clientY };
     h.timer = window.setTimeout(() => { if (cursorHold.current === h) { h.ativo = true; enviarCursor(false); } }, SEGURAR_CURSOR);
     cursorHold.current = h;
   }
@@ -343,6 +422,18 @@ export function Mesa(props: Props) {
   function fundoDown(e: React.PointerEvent) {
     vpRef.current!.focus({ preventScroll: true });
     if (e.button === 2) { direitoDown(e); return; }
+    // clique-para-pôr (item escolhido na barra): o clique no mapa solta o item aqui
+    if (e.button === 0 && props.colocandoId && !espaco.current && ponteiros.current.size === 0) {
+      const [x, y] = toWorld(e.clientX, e.clientY);
+      props.onSoltarItem?.(props.colocandoId, x, y, null, e.ctrlKey, e.shiftKey);
+      return;
+    }
+    // “Medir daqui”: o clique termina a medida
+    if (e.button === 0 && medirLivre.current && ferramenta === 'regua' && regua.medindo) {
+      medirLivre.current = false;
+      regua.up(toWorld(e.clientX, e.clientY), e);
+      return;
+    }
     if (e.button === 0 && ferramenta === 'luz' && !espaco.current && ponteiros.current.size === 0) {
       const [x, y] = toWorld(e.clientX, e.clientY);
       const c = snap(map, 1, x, y, e.ctrlKey || e.shiftKey);
@@ -368,6 +459,7 @@ export function Mesa(props: Props) {
     }
   }
   function fundoMove(e: React.PointerEvent) {
+    ultimoCli.current = { x: e.clientX, y: e.clientY };
     const h = cursorHold.current;
     if (h && h.ptr === e.pointerId) {
       [h.x, h.y] = toWorld(e.clientX, e.clientY);
@@ -411,6 +503,8 @@ export function Mesa(props: Props) {
       clearTimeout(h.timer);
       if (h.ativo) enviarCursor(true);
       cursorHold.current = null;
+      // clique rápido (sem chegar a mostrar o cursor): menu do que estiver no ponto
+      if (!h.ativo && e.type === 'pointerup') abrirMenu(acharEm(toWorld(h.cx, h.cy), true) ?? { kind: 'vazio' }, h.cx, h.cy);
       return;
     }
     if (modeloDrag.current?.ptr === e.pointerId) { modeloUp(); return; }
@@ -432,7 +526,12 @@ export function Mesa(props: Props) {
   /** `redim`: Shift + arrastar (só o mestre) muda o tamanho em vez de mover */
   const drag = useRef<{ id: string; dx: number; dy: number; sx: number; sy: number; moved: boolean; last: number; redim: boolean } | null>(null);
   const [tamLocal, setTamLocal] = useState<{ id: string; size: number } | null>(null);
+  const toque = useRef<{ id: string; sx: number; sy: number; timer: number } | null>(null);
+  useEffect(() => () => clearTimeout(toque.current?.timer), []);
   const canMove = (t: Token) => isGm || (t.controlled_by === userId && !t.hidden);
+  const porId = useMemo(() => new Map(tokens.map((t) => [t.id, t])), [tokens]);
+  /** cavaleiro e montaria andam juntos: o grupo é a montaria (se estiver na lista) */
+  const grupoDe = (t: Token) => (t.mount_id && porId.has(t.mount_id) ? t.mount_id : t.id);
   const raio = (t: Token) => tokenDiameter(map, t) / 2;
 
   useEffect(() => {
@@ -479,10 +578,35 @@ export function Mesa(props: Props) {
   }
 
   function tokenDown(e: React.PointerEvent, t: Token) {
-    if (e.button !== 0 || ferramenta !== 'selecionar') return;
+    if (e.button !== 0) return;
+    // clique-para-pôr sobre um token (o jogador troca a arte do próprio token assim)
+    if (props.colocandoId) {
+      e.stopPropagation();
+      props.onSoltarItem?.(props.colocandoId, t.x, t.y, t.id, e.ctrlKey, e.shiftKey);
+      return;
+    }
+    if (ferramenta !== 'selecionar') return;
     e.stopPropagation();
-    onSelect({ kind: 'token', id: t.id });
+    // Ctrl/Shift + clique soma à seleção (para montar); Shift ainda redimensiona (mestre)
+    const somar = (e.ctrlKey || e.metaKey || e.shiftKey) && sel?.kind === 'token' && sel.id !== t.id;
+    if (somar) props.onSelecionarMais?.(t.id);
+    else onSelect({ kind: 'token', id: t.id });
+    // toque: segurar ~0,5 s abre o menu do token
+    if (e.pointerType === 'touch') {
+      clearTimeout(toque.current?.timer);
+      const tq = { id: t.id, sx: e.clientX, sy: e.clientY, timer: 0 };
+      tq.timer = window.setTimeout(() => {
+        if (toque.current !== tq) return;
+        toque.current = null;
+        drag.current = null; setLocal(null); setTamLocal(null);
+        abrirMenu({ kind: 'token', id: t.id }, tq.sx, tq.sy);
+      }, SEGURAR_MENU);
+      toque.current = tq;
+    }
+    if (somar && !(e.shiftKey && isGm)) return;
     if (!canMove(t)) return;
+    // fixado: não arrasta (o servidor também recusa); Shift + arrastar (mestre) ainda redimensiona
+    if (t.pinned && !(e.shiftKey && isGm)) { props.onAviso?.('Objeto fixado: desafixe para mover.'); return; }
     capturar(e.currentTarget as HTMLElement, e.pointerId);
     const [wx, wy] = toWorld(e.clientX, e.clientY);
     drag.current = { id: t.id, dx: t.x - wx, dy: t.y - wy, sx: e.clientX, sy: e.clientY, moved: false, last: 0, redim: e.shiftKey && isGm };
@@ -491,6 +615,8 @@ export function Mesa(props: Props) {
   const tamanhoPeloPonteiro = (t: Token, p: P) =>
     Math.min(TAM_TOKEN_MAX, Math.max(TAM_TOKEN_MIN, Math.round(((2 * dist([t.x, t.y], p)) / grid.size) * 2) / 2));
   function tokenMove(e: React.PointerEvent, t: Token) {
+    const tq = toque.current;
+    if (tq && Math.hypot(e.clientX - tq.sx, e.clientY - tq.sy) > 8) { clearTimeout(tq.timer); toque.current = null; }
     const d = drag.current;
     if (!d || d.id !== t.id) return;
     if (!d.moved && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 3) return;
@@ -508,6 +634,8 @@ export function Mesa(props: Props) {
     if (!t.hidden && transmiteArrasto(pos.x, pos.y) && now - d.last > 50) { d.last = now; canal.send('arrasto', pos); }
   }
   function tokenUp(e: React.PointerEvent, t: Token) {
+    clearTimeout(toque.current?.timer);
+    toque.current = null;
     const d = drag.current;
     drag.current = null;
     if (!d || d.id !== t.id || !d.moved) return;
@@ -556,10 +684,25 @@ export function Mesa(props: Props) {
 
   // handlers com identidade estável: os componentes memoizados (tokens, luzes, portas) não re-renderizam à toa
   const tokenDownE = useEstavel(tokenDown), tokenMoveE = useEstavel(tokenMove), tokenUpE = useEstavel(tokenUp);
-  const tokenCancelE = useCallback(() => { drag.current = null; setLocal(null); setTamLocal(null); }, []);
+  const tokenCancelE = useCallback(() => {
+    clearTimeout(toque.current?.timer); toque.current = null;
+    drag.current = null; setLocal(null); setTamLocal(null);
+  }, []);
+  const abrirNotaE = useEstavel((id: string) => props.onAbrirNota?.(id));
   const luzDownE = useEstavel(luzDown), luzMoveE = useEstavel(luzMove), luzUpE = useEstavel(luzUp);
   const luzCancelE = useCallback(() => { luzDrag.current = null; setLuzLocal(null); }, []);
   const alternarPortaE = useEstavel((d: Door) => props.onToggleDoor(d));
+
+  // ───────────── item da biblioteca arrastado da barra para o mapa ─────────────
+  function soltar(e: React.DragEvent) {
+    const id = e.dataTransfer.getData(MIME_ITEM);
+    if (!id) return;
+    e.preventDefault();
+    const [x, y] = toWorld(e.clientX, e.clientY);
+    const alvo = (e.target as Element).closest?.('[data-token]')?.getAttribute('data-token') ?? null;
+    props.onSoltarItem?.(id, x, y, alvo, e.ctrlKey, e.shiftKey);
+    vpRef.current?.focus({ preventScroll: true });
+  }
 
   // teclado
   function onKey(e: React.KeyboardEvent) {
@@ -567,8 +710,21 @@ export function Mesa(props: Props) {
     // Alt sozinho não deve levar o foco ao menu do navegador (Alt ao soltar um token = movimento livre do mestre)
     if (e.key === 'Alt') { e.preventDefault(); return; }
     if (emNevoa ? pincel.key(e) : desenho.key(e)) { e.preventDefault(); return; }
-    if (e.key === 'Escape' && (traco.desenhando || modeloNovo.criando || regua.medindo)) { traco.cancelar(); modeloNovo.cancelar(); regua.cancelar(); e.preventDefault(); return; }
+    if (e.key === 'Escape' && (traco.desenhando || modeloNovo.criando || regua.medindo)) { traco.cancelar(); modeloNovo.cancelar(); regua.cancelar(); medirLivre.current = false; e.preventDefault(); return; }
     const selTok = sel?.kind === 'token' ? tokens.find((t) => t.id === sel.id) : undefined;
+    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) { abrirMenuTeclado(selTok); e.preventDefault(); return; }
+    // Ctrl+C / Ctrl+V: copia o token selecionado e cola no ponteiro (ou no centro da tela)
+    const tecla = e.key.toLowerCase();
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && isGm && (tecla === 'c' || tecla === 'v')) {
+      if (tecla === 'c' && selTok) { props.onCopiarToken?.(selTok.id); e.preventDefault(); }
+      if (tecla === 'v' && props.onColar) {
+        const c = ultimoCli.current;
+        const [x, y] = c ? toWorld(c.x, c.y) : [centerRef.current.x, centerRef.current.y];
+        props.onColar(x, y);
+        e.preventDefault();
+      }
+      return;
+    }
     const passo: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
     const atalho = !e.ctrlKey && !e.metaKey && !e.altKey ? FERRAMENTAS.find((f) => f.tecla === e.key.toLowerCase() && (isGm || !f.mestre)) : undefined;
     if (e.key === '+' || e.key === '=') zoomAt(vp.w / 2, vp.h / 2, 1.25);
@@ -584,8 +740,10 @@ export function Mesa(props: Props) {
       modeloNovo.cancelar();
       setTipoModelo(TIPOS_MODELO[(i + 1) % TIPOS_MODELO.length].id);
     } else if (atalho) escolher(atalho.id);
+    else if (e.key === 'Escape' && props.colocandoId) props.onCancelarColocar?.();
     else if (e.key === 'Escape') { onSelect(null); escolher('selecionar'); }
     else if ((e.key === 'Delete' || e.key === 'Backspace') && podeApagarSel()) props.onDeleteSel();
+    else if (passo[e.key] && selTok && canMove(selTok) && selTok.pinned) props.onAviso?.('Objeto fixado: desafixe para mover.');
     else if (passo[e.key] && selTok && canMove(selTok)) {
       const [dx, dy] = passo[e.key];
       mover(selTok, destino(selTok, [selTok.x + dx * grid.size, selTok.y + dy * grid.size], grid.type !== 'square', false), false);
@@ -613,6 +771,16 @@ export function Mesa(props: Props) {
     x1: Math.min(Math.ceil(map.width / Tn) - 1, Math.floor((vp.w - view.x) / view.s / Tn)),
     y1: Math.min(Math.ceil(map.height / Tn) - 1, Math.floor((vp.h - view.y) / view.s / Tn)),
   };
+
+  // ordem de desenho: props embaixo, depois montarias, depois personagens (cavaleiros por cima das montarias)
+  const ordenados = useMemo(() => {
+    const rank = (t: Token) => (t.kind === 'prop' ? 0 : t.kind === 'montaria' ? 1 : t.mount_id ? 3 : 2);
+    return tokens.map((t, i) => ({ t, i })).sort((a, b) => rank(a.t) - rank(b.t) || a.i - b.i).map((x) => x.t);
+  }, [tokens]);
+  const localTok = local ? porId.get(local.id) : undefined;
+  const localGrupo = localTok ? grupoDe(localTok) : null;
+  const remGrupo = new Map<string, Remoto>();
+  for (const [id, p] of Object.entries(remotos)) { const tk = porId.get(id); if (tk) remGrupo.set(grupoDe(tk), p); }
 
   // prévia do caminho do token arrastado (vermelho = parede no caminho)
   let caminho: React.ReactNode = null;
@@ -643,10 +811,12 @@ export function Mesa(props: Props) {
   return (
     <div className="mesa">
       <div ref={vpRef} className={`mesa-area ferramenta-${ferramenta}`} tabIndex={0} role="application"
-        aria-label={`Mapa ${map.name}. Arraste para mover, use a roda ou + e − para zoom, 0 para enquadrar; setas movem o token selecionado. Shift + botão direito faz um ping; segurar o botão direito mostra seu cursor aos outros. Ctrl+Z desfaz, Ctrl+Y refaz.`}
-        onPointerDown={fundoDown} onPointerMove={fundoMove} onPointerUp={fundoUp} onPointerCancel={fundoUp} onPointerLeave={() => pincel.sair()}
+        aria-label={`Mapa ${map.name}. Arraste para mover, use a roda ou + e − para zoom, 0 para enquadrar; setas movem o token selecionado. Shift + botão direito faz um ping; segurar o botão direito mostra seu cursor aos outros; clique com o botão direito, tecla Menu ou Shift+F10 abre as ações. Ctrl+Z desfaz, Ctrl+Y refaz.`}
+        onPointerDown={fundoDown} onPointerMove={fundoMove} onPointerUp={fundoUp} onPointerCancel={fundoUp} onPointerLeave={() => { pincel.sair(); ultimoCli.current = null; }}
         onKeyDown={onKey} onKeyUp={(e) => { if (e.key === ' ') espaco.current = false; if (e.key === 'Alt') e.preventDefault(); }}
-        onDoubleClick={(e) => e.preventDefault()} onContextMenu={(e) => e.preventDefault()}>
+        onDoubleClick={(e) => e.preventDefault()} onContextMenu={(e) => e.preventDefault()}
+        onDragOver={(e) => { if (e.dataTransfer.types.includes(MIME_ITEM)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } }}
+        onDrop={soltar}>
         <div ref={mundoRef} className="mesa-mundo" style={{ width: map.width, height: map.height }}>
           {tiles && <CamadaTiles tiles={tiles} versao={versaoTiles} largura={map.width} altura={map.height} tamTile={map.tile_size} level={topo} todos
             x0={0} y0={0} x1={0} y1={0} sobra={sobra} />}
@@ -674,18 +844,30 @@ export function Mesa(props: Props) {
           <BotoesPortas doors={doors} isGm={isGm} desabilitado={!isGm || ferramenta !== 'selecionar'} esc={view.s} onToggle={alternarPortaE} />
           {isGm && <Luzes lights={lights} luzLocal={luzLocal} selId={sel?.kind === 'light' ? sel.id : null} esc={view.s}
             onDown={luzDownE} onMove={luzMoveE} onUp={luzUpE} onCancel={luzCancelE} />}
-          {tokens.map((t) => {
-            const pos = local?.id === t.id ? local : remotos[t.id] ?? t;
+          {ordenados.map((t) => {
+            const g = grupoDe(t);
+            const montado = g !== t.id;
+            // posição do grupo: arrasto local, arrasto remoto (de qualquer um do grupo) ou a gravada da base (montaria)
+            const base = localGrupo === g && local ? local : remGrupo.get(g) ?? porId.get(g) ?? t;
             const img = t.image_path ? images[t.image_path] : undefined;
             const snapT = t.room_character_id ? props.snaps?.get(t.room_character_id) : undefined;
-            const d = tamLocal?.id === t.id ? grid.size * tamLocal.size : tokenDiameter(map, t);
+            let d = tamLocal?.id === t.id ? grid.size * tamLocal.size : tokenDiameter(map, t);
+            let y = base.y;
+            if (montado) {
+              // cavaleiro: um pouco menor e deslocado para cima, sobre a montaria
+              const dm = tokenDiameter(map, porId.get(g)!);
+              d *= 0.8;
+              y -= dm * 0.18;
+            }
+            const anexosUrls = t.anexos?.some((a) => a.img) ? t.anexos.map((a) => (a.img ? images[a.img] ?? '' : '')).join('\n') : undefined;
             return (
-              <TokenView key={t.id} t={t} x={pos.x} y={pos.y} d={d} img={img} meu={t.controlled_by === userId}
-                selecionado={sel?.kind === 'token' && sel.id === t.id} movel={canMove(t)} arrastando={local?.id === t.id || tamLocal?.id === t.id} esc={view.s}
+              <TokenView key={t.id} t={t} x={base.x} y={y} d={d} img={img} meu={t.controlled_by === userId} montado={montado} anexosUrls={anexosUrls}
+                selecionado={(sel?.kind === 'token' && sel.id === t.id) || selMaisSet.has(t.id)} movel={canMove(t)} arrastando={localGrupo === g || tamLocal?.id === t.id} esc={view.s}
                 pvMax={snapT?.pv.max} pvAtual={snapT?.pv.atual} estMax={snapT?.estresse.max} estAtual={snapT?.estresse.atual}
                 onDown={tokenDownE} onMove={tokenMoveE} onUp={tokenUpE} onCancel={tokenCancelE} />
             );
           })}
+          {props.notas && props.notas.length > 0 && <NotasMapa notas={props.notas} esc={view.s} onAbrir={abrirNotaE} />}
           {regua.pts && (
             <svg className="camada-sinais" width={1} height={1} aria-hidden="true">
               <ReguaView pts={regua.pts} cor={corDe(userId)} saindo={regua.saindo} celPx={grid.size} celM={grid.cell} unidade={grid.unit} w1={w1} />
@@ -742,7 +924,12 @@ export function Mesa(props: Props) {
           <button type="button" className="btn btn-mini btn-perigo" onClick={props.onDeleteSel}>Excluir</button>
         </div>
       )}
-      {dica && ferramenta !== 'selecionar' && (!emNevoa || nevoa.ligada) && (
+      {props.colocandoId && (
+        <p className="dica-ferramenta dica-colocar" role="status">
+          Clique no mapa para pôr <strong>{props.colocandoNome}</strong>{isGm ? '' : ' (sobre o seu token, para trocar a arte)'}. Esc cancela.
+        </p>
+      )}
+      {!props.colocandoId && dica && ferramenta !== 'selecionar' && (!emNevoa || nevoa.ligada) && (
         <p className="dica-ferramenta" role="status">
           {dica.dica} {extraDica} Espaço + arrastar move o mapa.
         </p>
@@ -753,6 +940,7 @@ export function Mesa(props: Props) {
         <button type="button" className="btn btn-mini" onClick={() => zoomAt(vp.w / 2, vp.h / 2, 1.25)} aria-label="Aumentar zoom">+</button>
         <button type="button" className="btn btn-mini" onClick={fit}>Enquadrar</button>
       </div>
+      {menu && <MenuContexto key={menu.k} titulo={menu.titulo} itens={menu.itens} x={menu.x} y={menu.y} onFechar={fecharMenu} />}
     </div>
   );
 }

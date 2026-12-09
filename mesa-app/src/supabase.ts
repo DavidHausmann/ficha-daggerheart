@@ -40,7 +40,9 @@ export function errorText(error: unknown): string {
     [/rate limit/i, 'Muitas tentativas em pouco tempo. Aguarde um pouco e tente de novo.'],
     [/convite inválido/i, 'Convite inválido ou trocado pelo mestre.'],
     [/apenas o mestre/i, 'Só o mestre pode fazer isso.'],
-    [/dono da sala/i, 'O dono da sala é sempre mestre.'],
+    [/só o dono da sala dá ou tira ADM/i, 'Só o dono da sala dá ou tira ADM.'],
+    [/dono da sala é sempre/i, 'O dono da sala é sempre mestre.'],
+    [/objeto fixado/i, 'Objeto fixado: desafixe para mover.'],
     [/Failed to fetch|NetworkError/i, 'Sem conexão com o servidor. Verifique a internet.'],
   ];
   return map.find(([re]) => re.test(msg))?.[1] ?? msg;

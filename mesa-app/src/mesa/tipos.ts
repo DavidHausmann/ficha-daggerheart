@@ -21,7 +21,17 @@ export interface MapRow {
   ready: boolean;
   darkness: boolean;
   created_at: string;
+  /** de quais mapas da biblioteca a cena foi montada (na escala da cena); null = mapa enviado direto */
+  composicao?: ParteCena[] | null;
 }
+
+/** Um mapa da biblioteca posto numa cena montada: posição e tamanho em px da cena. */
+export interface ParteCena { item: string; x: number; y: number; w: number; h: number }
+
+/** personagem (padrão), prop (objeto do cenário, pode ser fixado) ou montaria */
+export type TipoToken = 'personagem' | 'prop' | 'montaria';
+/** equipamento anexado ao token (ícone pequeno) */
+export interface Anexo { nome: string; img?: string }
 
 export interface Token {
   id: string;
@@ -42,6 +52,12 @@ export interface Token {
   light_dir: number;
   /** personagem vinculado (HUD); só o mestre liga */
   room_character_id: string | null;
+  /** entrega C: tipo, fixado (o servidor recusa mover), montaria de quem está montado, rotação da arte (graus), anexos */
+  kind: TipoToken;
+  pinned: boolean;
+  mount_id: string | null;
+  rotation: number;
+  anexos: Anexo[];
 }
 
 export const GRID_PADRAO: Grid = { type: 'square', size: 70, offsetX: 0, offsetY: 0, color: '#000000', opacity: 0.35, unit: 'm', cell: 1.5 };

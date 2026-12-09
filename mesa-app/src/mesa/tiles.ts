@@ -1,9 +1,11 @@
-import { useEffect, useReducer, useState } from 'react';
+import { useEffect, useReducer, useRef, useState } from 'react';
 import { supabase } from '../supabase';
-import type { MapRow } from './tipos';
+import type { MapRow, ParteCena } from './tipos';
 
 export const TILE = 512;
-const MAX_LADO = 8192;           // lado máximo guardado (imagens maiores são reduzidas)
+export const MAX_LADO = 8192;    // lado máximo guardado (imagens maiores são reduzidas)
+/** fundo das cenas (sob imagens com transparência e entre mapas montados) */
+export const FUNDO_CENA = '#0b0a0f';
 const MAX_ARQUIVO = 40 * 1024 * 1024;
 const NIVEL_TOPO = 1024;         // o nível mais grosso cabe em ~1024 px
 export const PARALELO = 6;
@@ -40,8 +42,25 @@ export async function enviarMapa(file: File, roomId: string, name: string, onPro
   if (file.size > MAX_ARQUIVO) throw new Error('A imagem passa de 40 MB.');
   let bmp: ImageBitmap;
   try { bmp = await createImageBitmap(file); } catch { throw new Error('Não foi possível ler esta imagem.'); }
-  const k = Math.min(1, MAX_LADO / Math.max(bmp.width, bmp.height));
-  const width = Math.round(bmp.width * k), height = Math.round(bmp.height * k);
+  try {
+    return await enviarCena(bmp, roomId, name, onProgress);
+  } finally {
+    bmp.close();
+  }
+}
+
+/** Fonte de imagem para uma cena: bitmap ou canvas já composto (largura e altura próprias). */
+export type FonteCena = ImageBitmap | OffscreenCanvas | HTMLCanvasElement;
+
+/**
+ * Núcleo do envio: recebe a imagem já aberta (ou composta a partir de vários mapas da biblioteca),
+ * reduz a `MAX_LADO` se preciso, cria a linha em `maps` e corta/enviar os tiles. Quem chamou fecha a fonte.
+ * `composicao` (opcional) registra de quais mapas da biblioteca a cena foi montada.
+ */
+export async function enviarCena(fonte: FonteCena, roomId: string, name: string, onProgress: (p: Progresso) => void,
+  composicao?: ParteCena[] | null): Promise<string> {
+  const k = Math.min(1, MAX_LADO / Math.max(fonte.width, fonte.height));
+  const width = Math.round(fonte.width * k), height = Math.round(fonte.height * k);
   const levels = Math.min(8, Math.max(1, Math.ceil(Math.log2(Math.max(width, height) / NIVEL_TOPO)) + 1));
 
   const jobs: { level: number; tx: number; ty: number }[] = [];
@@ -52,8 +71,12 @@ export async function enviarMapa(file: File, roomId: string, name: string, onPro
   }
 
   const id = crypto.randomUUID();
-  const { error } = await supabase.from('maps').insert({ id, room_id: roomId, name, width, height, tile_size: TILE, levels });
-  if (error) { bmp.close(); throw error; }
+  const linha: Record<string, unknown> = { id, room_id: roomId, name, width, height, tile_size: TILE, levels };
+  if (composicao?.length) {
+    linha.composicao = composicao.map((c) => ({ item: c.item, x: Math.round(c.x * k), y: Math.round(c.y * k), w: Math.round(c.w * k), h: Math.round(c.h * k) }));
+  }
+  const { error } = await supabase.from('maps').insert(linha);
+  if (error) throw error;
 
   let feitos = 0;
   onProgress({ feitos, total: jobs.length });
@@ -68,10 +91,10 @@ export async function enviarMapa(file: File, roomId: string, name: string, onPro
       ctx.imageSmoothingQuality = 'high';
       // recorte da imagem original correspondente a este tile (escala do nível e redução inicial k)
       const s = f / k;
-      ctx.drawImage(bmp, tx * TILE * s, ty * TILE * s, tw * s, th * s, 0, 0, tw, th);
+      ctx.drawImage(fonte, tx * TILE * s, ty * TILE * s, tw * s, th * s, 0, 0, tw, th);
       // JPEG: o servidor consegue abrir para recortar tiles na borda da escuridão (Etapa 4b)
       ctx.globalCompositeOperation = 'destination-over';
-      ctx.fillStyle = '#0b0a0f';
+      ctx.fillStyle = FUNDO_CENA;
       ctx.fillRect(0, 0, tw, th);
       const blob = await toBlob(c, 'image/jpeg', 0.85);
       const up = await supabase.storage.from('mapas').upload(`${roomId}/${id}/t/${level}/${tx}_${ty}.jpg`, blob, { contentType: 'image/jpeg', upsert: true });
@@ -85,9 +108,41 @@ export async function enviarMapa(file: File, roomId: string, name: string, onPro
     await apagarArquivosDoMapa(roomId, id, levels);
     await supabase.from('maps').delete().eq('id', id);
     throw e;
-  } finally {
-    bmp.close();
   }
+}
+
+/**
+ * Junta os tiles do nível 0 de uma cena numa imagem só (para guardar na biblioteca).
+ * Só o mestre lê os tiles originais direto do bucket `mapas`.
+ */
+export async function juntarTilesDaCena(map: MapRow, onProgress: (p: Progresso) => void): Promise<OffscreenCanvas | HTMLCanvasElement> {
+  const cols = Math.ceil(map.width / map.tile_size), rows = Math.ceil(map.height / map.tile_size);
+  const paths: { tx: number; ty: number; path: string }[] = [];
+  for (let ty = 0; ty < rows; ty++) for (let tx = 0; tx < cols; tx++) paths.push({ tx, ty, path: `${map.room_id}/${map.id}/t/0/${tx}_${ty}.jpg` });
+  const urls = new Map<string, string>();
+  for (let i = 0; i < paths.length; i += 200) {
+    const lote = paths.slice(i, i + 200).map((p) => p.path);
+    const { data, error } = await supabase.storage.from('mapas').createSignedUrls(lote, 600);
+    if (error) throw error;
+    for (const d of data ?? []) if (d.signedUrl && d.path) urls.set(d.path, d.signedUrl);
+  }
+  const c = tileCanvas(map.width, map.height);
+  const ctx = c.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+  ctx.fillStyle = FUNDO_CENA;
+  ctx.fillRect(0, 0, map.width, map.height);
+  let feitos = 0;
+  onProgress({ feitos, total: paths.length });
+  await emParalelo(paths, PARALELO, async ({ tx, ty, path }) => {
+    const url = urls.get(path);
+    if (!url) throw new Error('Parte do mapa não encontrada no armazenamento.');
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('Não foi possível baixar uma parte do mapa.');
+    const bmp = await createImageBitmap(await res.blob());
+    ctx.drawImage(bmp, tx * map.tile_size, ty * map.tile_size);
+    bmp.close();
+    onProgress({ feitos: ++feitos, total: paths.length });
+  });
+  return c;
 }
 
 /** Apaga do Storage os tiles originais, os recortados pela névoa e as máscaras do mapa. */
@@ -251,22 +306,46 @@ export function useTiles(map: MapRow | null): TileStore | null {
 
 // ───────────────────────── imagens dos tokens ─────────────────────────
 
-/** URLs assinadas (1 h) das imagens de token; membros da sala podem ler o bucket `tokens`. */
+/** prefixo de `tokens.image_path` para arte da biblioteca (bucket `biblioteca`) */
+export const PREFIXO_LIB = 'lib:';
+const TTL_URL = 3600;
+/** renova as URLs um pouco antes de expirarem */
+const RENOVAR_MS = (TTL_URL - 300) * 1000;
+
+/**
+ * URLs assinadas (1 h) das imagens de token: caminhos do bucket `tokens` (membros da sala leem)
+ * e `lib:<caminho>` do bucket `biblioteca` (quem vê o token lê a arte). Um pedido em lote por bucket.
+ */
 export function useTokenImages(paths: string[]): Record<string, string> {
   const [urls, setUrls] = useReducer((a: Record<string, string>, b: Record<string, string>) => ({ ...a, ...b }), {});
+  const [geracao, renovar] = useReducer((x: number) => x + 1, 0);
+  const vista = useRef(0);
   const key = [...new Set(paths)].sort().join('|');
+  // depois de ~55 min as URLs expiram: pede todas de novo (a antiga continua valendo até a nova chegar)
   useEffect(() => {
-    const falta = key ? key.split('|').filter((p) => !urls[p]) : [];
+    const t = setTimeout(renovar, RENOVAR_MS);
+    return () => clearTimeout(t);
+  }, [geracao]);
+  useEffect(() => {
+    const tudo = vista.current !== geracao;
+    vista.current = geracao;
+    const falta = key ? key.split('|').filter((p) => tudo || !urls[p]) : [];
     if (!falta.length) return;
     let vivo = true;
-    supabase.storage.from('tokens').createSignedUrls(falta, 3600).then(({ data }) => {
-      if (!vivo || !data) return;
-      const novo: Record<string, string> = {};
-      for (const d of data) if (d.signedUrl && d.path) novo[d.path] = d.signedUrl;
-      setUrls(novo);
-    });
+    const lib = falta.filter((p) => p.startsWith(PREFIXO_LIB)).map((p) => p.slice(PREFIXO_LIB.length));
+    const tok = falta.filter((p) => !p.startsWith(PREFIXO_LIB));
+    const pedir = (bucket: string, lista: string[], prefixo: string) => lista.length
+      ? supabase.storage.from(bucket).createSignedUrls(lista, TTL_URL).then(({ data }) => {
+        if (!vivo || !data) return;
+        const novo: Record<string, string> = {};
+        for (const d of data) if (d.signedUrl && d.path) novo[prefixo + d.path] = d.signedUrl;
+        setUrls(novo);
+      })
+      : null;
+    pedir('tokens', tok, '');
+    pedir('biblioteca', lib, PREFIXO_LIB);
     return () => { vivo = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
+  }, [key, geracao]);
   return urls;
 }

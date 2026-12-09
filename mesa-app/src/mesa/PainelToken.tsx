@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { errorText, supabase, type Member } from '../supabase';
 import { ConfirmDialog } from '../ConfirmDialog';
-import { imagemDeToken } from './tiles';
-import { CORES_TOKEN, snap, type MapRow, type Token } from './tipos';
+import { imagemDeToken, PREFIXO_LIB } from './tiles';
+import { CORES_TOKEN, snap, type MapRow, type TipoToken, type Token } from './tipos';
 import type { Ficha } from '../sala/useFichas';
 
 interface Props {
@@ -16,6 +16,9 @@ interface Props {
   onDone: (id: string | null) => void;
   onHiddenChanged: () => void;
 }
+
+/** só imagens enviadas por este painel ficam no bucket `tokens`; arte da biblioteca (`lib:`) é do dono e não é apagada aqui */
+const doBucketTokens = (p: string | null | undefined): p is string => !!p && !p.startsWith(PREFIXO_LIB);
 
 const TAMANHOS: [number, string][] = [[0.5, 'Minúsculo (½)'], [1, 'Médio (1)'], [2, 'Grande (2)'], [3, 'Enorme (3)'], [4, 'Colossal (4)']];
 
@@ -39,6 +42,9 @@ export function PainelToken({ roomId, map, token, members, fichas, center, onDon
     const num = (k: string, min: number, max: number, d: number) => { const v = Number(f.get(k)); return Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : d; };
     const vision = num('visao', 0, 100, 0), light = num('luz', 0, 100, 0);
     const light_angle = num('luz-angulo', 1, 360, 360), light_dir = num('luz-direcao', -360, 360, 0);
+    const kind = (String(f.get('tipo') ?? '') || 'personagem') as TipoToken;
+    const pinned = f.get('fixado') === 'on';
+    const rotation = num('rotacao', -360, 360, 0);
     setBusy(true); setError('');
     try {
       const id = token?.id ?? crypto.randomUUID();
@@ -53,12 +59,12 @@ export function PainelToken({ roomId, map, token, members, fichas, center, onDon
       if (novo) {
         const c = center();
         const p = snap(map, size, c.x, c.y);
-        const { error } = await supabase.from('tokens').insert({ id, room_id: roomId, map_id: map.id, name, size, color: cor, controlled_by, hidden, image_path, x: p.x, y: p.y, vision, light, light_angle, light_dir, room_character_id });
+        const { error } = await supabase.from('tokens').insert({ id, room_id: roomId, map_id: map.id, name, size, color: cor, controlled_by, hidden, image_path, x: p.x, y: p.y, vision, light, light_angle, light_dir, room_character_id, kind, pinned, rotation });
         if (error) throw error;
       } else {
-        const { error } = await supabase.from('tokens').update({ name, size, color: cor, controlled_by, hidden, image_path, vision, light, light_angle, light_dir, room_character_id }).eq('id', id);
+        const { error } = await supabase.from('tokens').update({ name, size, color: cor, controlled_by, hidden, image_path, vision, light, light_angle, light_dir, room_character_id, kind, pinned, rotation }).eq('id', id);
         if (error) throw error;
-        if (token.image_path && token.image_path !== image_path) await supabase.storage.from('tokens').remove([token.image_path]);
+        if (doBucketTokens(token.image_path) && token.image_path !== image_path) await supabase.storage.from('tokens').remove([token.image_path]);
         if (token.hidden !== hidden) onHiddenChanged();
       }
       onDone(id);
@@ -73,7 +79,7 @@ export function PainelToken({ roomId, map, token, members, fichas, center, onDon
     if (!token) return;
     const { error } = await supabase.from('tokens').delete().eq('id', token.id);
     if (error) { setError(errorText(error)); return; }
-    if (token.image_path) await supabase.storage.from('tokens').remove([token.image_path]);
+    if (doBucketTokens(token.image_path)) await supabase.storage.from('tokens').remove([token.image_path]);
     onDone(null);
   }
 
@@ -96,6 +102,21 @@ export function PainelToken({ roomId, map, token, members, fichas, center, onDon
             </label>
           ))}
         </fieldset>
+        <div className="linha">
+          <div className="campo">
+            <label htmlFor="tk-tipo">Tipo</label>
+            <select id="tk-tipo" name="tipo" defaultValue={token?.kind ?? 'personagem'}>
+              <option value="personagem">Personagem</option>
+              <option value="prop">Objeto (prop)</option>
+              <option value="montaria">Montaria</option>
+            </select>
+          </div>
+          <div className="campo">
+            <label htmlFor="tk-rot">Rotação da arte (°)</label>
+            <input id="tk-rot" name="rotacao" type="number" min={-360} max={360} step={15} defaultValue={token?.rotation ?? 0} />
+          </div>
+        </div>
+        <label className="check"><input type="checkbox" name="fixado" defaultChecked={token?.pinned ?? false} /> Fixado (não se move)</label>
         <div className="campo">
           <label htmlFor="tk-tam">Tamanho (células)</label>
           <select id="tk-tam" name="tamanho" defaultValue={String(token?.size ?? 1)}>

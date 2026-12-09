@@ -38,3 +38,20 @@ O usuário aprovou em 09/12/2026 as propostas 1 a 4 como recomendadas. As propos
 - **B.** Paredes com 3 modos, desenho livre, régua, áreas (esfera e cone), ping, cursor, desfazer e refazer.
 - **C.** Cenas, biblioteca e barra inferior, assets, props, montaria, notas, anexos e luz pelo menu contextual, ADM.
 - **D.** Alternância entre ficha e mesa: botão de mapa na ficha e ficha incorporada na mesa.
+
+## Entrega C — decisões de implementação (09/12/2026)
+
+- **Cena = registro de `maps`.** Paredes, névoa, luzes, tokens e visão continuam ligados a ela, sem migração de dados:
+  cada mapa existente já é uma cena idêntica. Cena nova pode ser montada com 1 a 12 mapas da biblioteca; o navegador do
+  mestre compõe as imagens e corta os tiles pelo mesmo caminho do envio de hoje, então a entrega protegida dos tiles
+  (névoa, escuridão, recorte) não muda. `maps.composicao` registra quais mapas e onde.
+  Limite: mudar a composição de uma cena pronta = criar outra cena (paredes não são copiadas nesta entrega).
+- **Biblioteca pessoal** (`library_items`, bucket `biblioteca/<dono>/`): mapas (nunca compartilhados) e arte
+  (personagem, prop, montaria, objeto). Arte pode ser compartilhada com salas. Token usa `image_path = 'lib:<caminho>'`:
+  a arte é enviada uma vez e reaproveitada; quem vê o token consegue a URL da arte, e só ele.
+- **Props, montaria, anexos:** colunas novas em `tokens` (`kind`, `pinned`, `mount_id`, `rotation`, `anexos`).
+  Prop fixado não anda (nem pelo mestre, sem desafixar). Montar/desmontar por RPC; cavaleiro e montaria andam juntos.
+  Luz anexada a token usa os campos de luz que o token já tinha.
+- **Notas** com visibilidade: do mestre (todos os ADMs), privada, todos, para uma pessoa.
+- **ADM:** papel `gm` existente. Só o dono dá ou tira ADM; ADM não remove outro ADM nem o dono, não apaga a sala;
+  `reclaim_room` devolve o controle ao dono.
