@@ -3,7 +3,7 @@ import type { Door, Wall } from './geo';
 interface Props {
   wall: Wall | null;
   door: Door | null;
-  onWall: (id: string, patch: Partial<Pick<Wall, 'blocks_move' | 'blocks_light' | 'filled'>>) => void;
+  onWall: (id: string, patch: Partial<Pick<Wall, 'blocks_move' | 'blocks_light' | 'filled' | 'visible'>>) => void;
   onDoor: (d: Door, open: boolean) => void;
   onDelete: () => void;
   onClose: () => void;
@@ -25,6 +25,9 @@ export function PainelParede({ wall, door, onWall, onDoor, onDelete, onClose }: 
           <label className="check">
             <input type="checkbox" checked={wall.blocks_light} onChange={(e) => onWall(wall.id, { blocks_light: e.target.checked })} /> Bloqueia luz e visão
           </label>
+          <label className="check">
+            <input type="checkbox" checked={wall.visible} onChange={(e) => onWall(wall.id, { visible: e.target.checked })} /> Visível para os jogadores
+          </label>
           {wall.closed && (
             <label className="check">
               <input type="checkbox" checked={wall.filled} onChange={(e) => onWall(wall.id, { filled: e.target.checked })} /> Preenchida (não se pode entrar)
@@ -43,7 +46,7 @@ export function PainelParede({ wall, door, onWall, onDoor, onDelete, onClose }: 
         <button type="button" className="btn btn-perigo" onClick={onDelete}>Excluir</button>
         <button type="button" className="btn" onClick={onClose}>Fechar</button>
       </div>
-      <p className="dica">Atalho: Delete exclui a seleção.</p>
+      <p className="dica">Atalhos: Delete exclui a seleção; Ctrl+Z desfaz, Ctrl+Y refaz.</p>
     </div>
   );
 }

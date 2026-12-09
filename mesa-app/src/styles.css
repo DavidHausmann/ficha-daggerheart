@@ -299,3 +299,55 @@ button.ficha-cartao:focus-visible { outline: 2px solid var(--ouro); outline-offs
 .sala-mesa { flex: 1; min-width: 0; position: relative; display: flex; }
 .dados-palco { position: absolute; inset: 0; pointer-events: none; z-index: 2; overflow: hidden; }
 .dados-palco > canvas { display: block; width: 100%; height: 100%; }
+
+/* ───────── Patch 10, entrega B: paredes visíveis, desenhos, modelos, régua, ping e cursor ───────── */
+.mesa-area.ferramenta-desenho, .mesa-area.ferramenta-modelo, .mesa-area.ferramenta-regua { cursor: crosshair; }
+.sub-ferramentas { margin: 0 0 .15rem .6rem; }
+.sub-ferramentas .btn { font-size: .72rem; padding: .15rem .4rem; }
+.parede-marca-visivel { stroke: #fff; stroke-opacity: .85; stroke-dasharray: 2 3; stroke-linecap: round; }
+.parede-jogador { stroke: #e9e2cf; stroke-opacity: .9; fill: none; stroke-linecap: round; stroke-linejoin: round; filter: drop-shadow(0 0 1px #000); }
+.parede-jogador.cheia { fill: rgb(20 18 26 / .35); }
+.caminho.livre line { stroke: #b07cff; }
+/* anotações */
+.camada-anotacoes, .camada-modelos, .camada-sinais { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
+.anotacao { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.anotacao.privada { opacity: .7; }
+.anotacao.sel { filter: drop-shadow(0 0 3px #fff) drop-shadow(0 0 1px #fff); }
+.previa-anotacao { opacity: .85; }
+/* modelos de área */
+.modelo path { fill: color-mix(in srgb, var(--cor) 28%, transparent); stroke: var(--cor); }
+.modelo text { fill: #fff; stroke: rgb(0 0 0 / .8); paint-order: stroke; text-anchor: middle; dominant-baseline: middle; font-weight: 700; font-family: Montserrat, system-ui, sans-serif; }
+.modelo.oculto path { fill: color-mix(in srgb, var(--cor) 12%, transparent); stroke-dasharray: 6 4; }
+.modelo.sel path { stroke: #fff; filter: drop-shadow(0 0 3px var(--cor)); }
+.modelo.novo path { fill: color-mix(in srgb, var(--cor) 20%, transparent); }
+/* barras de opções (desenho, modelo, seleção) usam o visual da barra da névoa */
+.barra-mesa strong { color: var(--ouro); font-weight: 600; }
+.cores-barra { display: flex; gap: .3rem; }
+.cor-barra { width: 1.35rem; height: 1.35rem; border-radius: 50%; border: 2px solid var(--borda); cursor: pointer; padding: 0; }
+.cor-barra[aria-checked='true'] { outline: 2px solid #fff; outline-offset: 2px; }
+.cor-barra:focus-visible { outline: 2px solid var(--ouro); outline-offset: 2px; }
+.check-barra { display: flex; gap: .35rem; align-items: center; font-weight: 400; color: var(--suave); }
+.check-barra input { width: auto; }
+/* régua */
+.regua polyline { stroke: var(--cor); }
+.regua circle { fill: var(--cor); stroke: rgb(0 0 0 / .7); }
+.regua text { fill: #fff; stroke: rgb(0 0 0 / .85); paint-order: stroke; font-weight: 700; font-family: Montserrat, system-ui, sans-serif; }
+.regua-trecho { text-anchor: middle; font-weight: 600; }
+.regua.saindo { opacity: 0; transition: opacity 2s ease-in; }
+/* ping e cursor de outras pessoas */
+.ping { position: absolute; width: 0; height: 0; pointer-events: none; z-index: 4; }
+.ping-anel { position: absolute; left: calc(var(--t) / -2); top: calc(var(--t) / -2); width: var(--t); height: var(--t); border-radius: 50%;
+  border: calc(var(--t) / 14) solid var(--cor); box-shadow: 0 0 calc(var(--t) / 6) var(--cor); opacity: 0; }
+.ping-nome { position: absolute; left: 50%; top: calc(var(--t) / 2); translate: -50% 0; white-space: nowrap; color: #fff; background: rgb(0 0 0 / .65);
+  padding: 0 .4em; border-radius: .3em; font-weight: 600; animation: ping-nome 1.5s ease-out forwards; }
+@keyframes ping-anel { from { transform: scale(.15); opacity: 1; } to { transform: scale(1.6); opacity: 0; } }
+@keyframes ping-nome { 0%, 70% { opacity: 1; } to { opacity: 0; } }
+.ping-anel { animation: ping-anel 1.2s ease-out forwards; }
+.ping-anel.atraso { animation-delay: .3s; }
+@media (prefers-reduced-motion: reduce) {
+  .ping-anel { animation: none; opacity: .9; }
+  .ping-anel.atraso { display: none; }
+}
+.cursor-remoto { position: absolute; pointer-events: none; z-index: 4; display: flex; align-items: flex-start; gap: .2em; }
+.cursor-remoto svg { display: block; fill: var(--cor); stroke: #000; stroke-width: 1; overflow: visible; }
+.cursor-remoto span { color: #fff; background: color-mix(in srgb, var(--cor) 55%, #000); padding: 0 .4em; border-radius: .3em; font-weight: 600; white-space: nowrap; margin-top: 1em; }

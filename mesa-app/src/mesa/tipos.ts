@@ -98,3 +98,46 @@ export function setorSvg(x: number, y: number, r: number, angle: number, dir: nu
   const p0 = [x + r * Math.cos(a0), y + r * Math.sin(a0)], p1 = [x + r * Math.cos(a1), y + r * Math.sin(a1)];
   return `M${x} ${y}L${p0[0]} ${p0[1]}A${r} ${r} 0 ${angle > 180 ? 1 : 0} 1 ${p1[0]} ${p1[1]}Z`;
 }
+
+/** Anotação de desenho livre (não bloqueia nada). Pontos em px do mapa; espessura em px do mapa. */
+export interface Drawing {
+  id: string;
+  room_id: string;
+  map_id: string;
+  author: string;
+  points: [number, number][];
+  color: string;
+  width: number;
+  /** false = só o mestre vê */
+  publico: boolean;
+}
+
+export type TipoModelo = 'esfera' | 'cone' | 'linha' | 'quadrado';
+
+/** Modelo de área: origem em px do mapa, tamanho em células, direção em graus (cone e linha). */
+export interface Template {
+  id: string;
+  room_id: string;
+  map_id: string;
+  author: string;
+  kind: TipoModelo;
+  x: number;
+  y: number;
+  size: number;
+  direction: number;
+  color: string;
+  publico: boolean;
+}
+
+/** Distância em px do mapa → texto na unidade da grade (ex.: "4,5 m"). */
+export function textoDistancia(px: number, g: Pick<Grid, 'size' | 'cell' | 'unit'>): string {
+  const v = (px / (g.size || 1)) * (g.cell || 1);
+  return `${(Math.round(v * 10) / 10).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} ${g.unit}`;
+}
+
+/** Cor estável por participante (régua, cursor e ping de outras pessoas). */
+export function corDe(id: string): string {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
+  return `hsl(${h % 360} 75% 62%)`;
+}

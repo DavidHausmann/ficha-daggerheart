@@ -14,6 +14,8 @@ export interface Wall {
   filled: boolean;
   blocks_move: boolean;
   blocks_light: boolean;
+  /** o mestre mostra a linha desta parede aos jogadores */
+  visible: boolean;
 }
 
 export interface Door {

@@ -2,17 +2,30 @@ import { useState } from 'react';
 import { anchors, dist, gridVertex, magnet, nearestEdge, nearestWallSeg, round2, simplify, type Door, type P, type Wall } from './geo';
 import { gridOf, type MapRow } from './tipos';
 
-export type Ferramenta = 'selecionar' | 'parede' | 'retangulo' | 'livre' | 'porta' | 'nevoa' | 'luz';
+export type Ferramenta = 'selecionar' | 'parede' | 'retangulo' | 'livre' | 'porta' | 'nevoa' | 'luz' | 'desenho' | 'modelo' | 'regua';
 
-export const FERRAMENTAS: { id: Ferramenta; nome: string; tecla: string; dica: string }[] = [
-  { id: 'selecionar', nome: 'Selecionar', tecla: 'v', dica: 'Clique numa parede ou porta para editar. Clique no ícone da porta para abrir ou fechar.' },
-  { id: 'parede', nome: 'Parede', tecla: 'w', dica: 'Clique para pôr pontos. Enter ou duplo clique termina; clique no 1º ponto (ou C) fecha o contorno; Backspace desfaz o último ponto; Esc cancela.' },
-  { id: 'retangulo', nome: 'Retângulo', tecla: 'r', dica: 'Arraste para desenhar um bloco preenchido.' },
-  { id: 'livre', nome: 'Livre', tecla: 'f', dica: 'Arraste para desenhar. Termine perto do início (ou segure C) para fechar o contorno.' },
-  { id: 'porta', nome: 'Porta', tecla: 'd', dica: 'Clique numa aresta para uma porta de uma célula, ou arraste para várias. Sem grade, ela encaixa na parede (mínimo 0,5 m).' },
-  { id: 'nevoa', nome: 'Névoa', tecla: 'n', dica: 'Pincel: arraste. Retângulo: arraste. Polígono: clique nos pontos; Enter, duplo clique ou o 1º ponto fecha.' },
-  { id: 'luz', nome: 'Luz', tecla: 'l', dica: 'Clique para pôr uma luz (encaixa no centro da célula). Com Selecionar, arraste o ícone para mover ou clique para editar.' },
+/**
+ * Ferramentas da mesa. `mestre`: só o mestre usa. `barra: false`: não tem botão próprio (é um modo de outra ferramenta;
+ * Retângulo e Livre são modos da Parede, com as teclas R e F como atalho).
+ */
+export const FERRAMENTAS: { id: Ferramenta; nome: string; tecla: string; dica: string; mestre: boolean; barra?: false }[] = [
+  { id: 'selecionar', nome: 'Selecionar', tecla: 'v', mestre: false, dica: 'Clique numa parede, porta, desenho ou modelo para editar. Arraste um token para mover (Ctrl: sem encaixe; Alt ao soltar: o mestre atravessa paredes); Shift + arrastar redimensiona (token: só o mestre; modelo: autor ou mestre).' },
+  { id: 'parede', nome: 'Parede', tecla: 'w', mestre: true, dica: 'Reta: clique para pôr pontos. Enter, duplo clique ou botão direito termina; clique no 1º ponto (ou C) fecha o contorno; Backspace desfaz o último ponto; Esc cancela. W troca o modo.' },
+  { id: 'retangulo', nome: 'Retângulo', tecla: 'r', mestre: true, barra: false, dica: 'Retângulo: arraste para desenhar um bloco preenchido. W troca o modo.' },
+  { id: 'livre', nome: 'Livre', tecla: 'f', mestre: true, barra: false, dica: 'Livre: arraste para desenhar. Termine perto do início (ou segure C) para fechar o contorno. W troca o modo.' },
+  { id: 'porta', nome: 'Porta', tecla: 'd', mestre: true, dica: 'Clique numa aresta para uma porta de uma célula, ou arraste para várias. Sem grade, ela encaixa na parede (mínimo 0,5 m).' },
+  { id: 'nevoa', nome: 'Névoa', tecla: 'n', mestre: true, dica: 'Pincel: arraste. Retângulo: arraste. Polígono: clique nos pontos; Enter, duplo clique ou o 1º ponto fecha.' },
+  { id: 'luz', nome: 'Luz', tecla: 'l', mestre: true, dica: 'Clique para pôr uma luz (encaixa no centro da célula). Com Selecionar, arraste o ícone para mover ou clique para editar.' },
+  { id: 'desenho', nome: 'Desenho', tecla: 'p', mestre: false, dica: 'Arraste para desenhar sobre o mapa (não bloqueia nada). Com Selecionar, clique no traço e aperte Delete para apagar.' },
+  { id: 'modelo', nome: 'Modelo', tecla: 't', mestre: false, dica: 'Arraste a partir da origem: a distância dá o tamanho (e a direção, no cone e na linha). T troca a forma. Ctrl: sem encaixe.' },
+  { id: 'regua', nome: 'Régua', tecla: 'm', mestre: false, dica: 'Arraste para medir; botão direito (segurando o esquerdo) marca um ponto de passagem. Encaixa no centro das células (Ctrl desliga).' },
 ];
+
+/** modos da ferramenta Parede (botões que aparecem com ela ativa) */
+export const MODOS_PAREDE: { id: Ferramenta; nome: string }[] = [
+  { id: 'parede', nome: 'Reta' }, { id: 'retangulo', nome: 'Retângulo' }, { id: 'livre', nome: 'Livre' },
+];
+export const ehParede = (f: Ferramenta) => f === 'parede' || f === 'retangulo' || f === 'livre';
 
 export interface NovaParede { kind: Wall['kind']; points: P[]; closed: boolean; filled: boolean }
 

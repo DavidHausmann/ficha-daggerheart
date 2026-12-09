@@ -160,12 +160,12 @@ async function tilesDe(cli, mapId, level) {
 
     // tokens entrando e saindo da névoa
     avisos.length = 0;
-    await gm.c.rpc('move_token', { t: tNev, tx: 150, ty: 450 });
+    await gm.c.rpc('move_token', { t: tNev, tx: 150, ty: 450, livre: true });
     await sleep(2000);
     check(avisos.includes('tokens-recarregar'), 'token saindo da névoa avisa os jogadores');
     r = await pl.c.from('tokens').select('id').eq('id', tNev);
     check(r.data?.length === 1, 'token que saiu da névoa passa a chegar');
-    await gm.c.rpc('move_token', { t: tNev, tx: 900, ty: 900 });
+    await gm.c.rpc('move_token', { t: tNev, tx: 900, ty: 900, livre: true });
     r = await pl.c.from('tokens').select('id').eq('id', tNev);
     check(r.data?.length === 0, 'token que voltou para a névoa some para o jogador');
     r = await pl.c.rpc('move_token', { t: tMeu, tx: 950, ty: 950 });

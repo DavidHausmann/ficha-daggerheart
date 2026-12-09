@@ -20,8 +20,11 @@ import type { Door, P, Wall } from './mesa/geo';
 import type { NovaParede } from './mesa/desenho';
 import { PainelMapas } from './mesa/PainelMapas';
 import { PainelToken } from './mesa/PainelToken';
-import type { Grid, Light, MapRow, Token } from './mesa/tipos';
+import type { Drawing, Grid, Light, MapRow, Template, Token } from './mesa/tipos';
 import { apagarArquivosDoMapa } from './mesa/tiles';
+import type { NovoDesenho } from './mesa/anotacoes';
+import type { NovoModelo } from './mesa/modelos';
+import { useHistorico, type Acao } from './mesa/useHistorico';
 
 interface Room { id: string; name: string; owner: string; created_at: string; active_map: string | null }
 type Painel = 'sala' | 'mapas' | 'token' | 'parede' | 'luz' | 'chat' | 'fichas' | null;
@@ -37,6 +40,10 @@ const MAP_COLS = 'id, room_id, name, width, height, tile_size, levels, grid, rea
 const TOKEN_COLS = 'id, room_id, map_id, name, x, y, size, color, image_path, controlled_by, hidden, vision, light, light_angle, light_dir, room_character_id';
 const DOOR_COLS = 'id, room_id, map_id, points, open';
 const LIGHT_COLS = 'id, room_id, map_id, x, y, radius, angle, direction, color, enabled';
+const DRAWING_COLS = 'id, room_id, map_id, author, points, color, width, publico';
+const TEMPLATE_COLS = 'id, room_id, map_id, author, kind, x, y, size, direction, color, publico';
+type ModeloPatch = Partial<Pick<Template, 'x' | 'y' | 'size' | 'direction' | 'color' | 'publico'>>;
+type ParedePatch = Partial<Pick<Wall, 'blocks_move' | 'blocks_light' | 'filled' | 'visible'>>;
 const CONN_TXT: Record<Conn, string> = { conectando: 'Conectando…', conectado: 'Conectado', reconectando: 'Reconectando…', desconectado: 'Desconectado' };
 
 function upsert<T extends { id: string }>(list: T[], row: T): T[] {
@@ -56,6 +63,8 @@ export function Sala({ roomId, userId }: { roomId: string; userId: string }) {
   const [walls, setWalls] = useState<Wall[]>([]);
   const [doors, setDoors] = useState<Door[]>([]);
   const [lights, setLights] = useState<Light[]>([]);
+  const [drawings, setDrawings] = useState<Drawing[]>([]);
+  const [templates, setTemplates] = useState<Template[]>([]);
   const [sel, setSel] = useState<Sel>(null);
   const [novoToken, setNovoToken] = useState(false);
   const [painel, setPainel] = useState<Painel>(null);
@@ -78,6 +87,11 @@ export function Sala({ roomId, userId }: { roomId: string; userId: string }) {
   const visao = useVisao(viewMap, isGm);
   const userIdRef = useRef(userId);
   userIdRef.current = userId;
+  // listas atuais para as ações de desfazer (as funções guardadas na pilha podem ser de um render antigo)
+  const atual = useRef({ tokens, walls, doors, lights, drawings, templates });
+  atual.current = { tokens, walls, doors, lights, drawings, templates };
+  const historico = useHistorico(viewMapId, setNotice);
+  const registrar = historico.registrar;
 
   useEffect(() => {
     if (!notice && !error) return;
@@ -140,11 +154,25 @@ export function Sala({ roomId, userId }: { roomId: string; userId: string }) {
     if (viewMapRef.current === mapId) setLights(data as Light[]);
   }, []);
 
+  // anotações e modelos: o mestre vê todos; o jogador, os públicos e os seus (RLS)
+  const loadAnotacoes = useCallback(async () => {
+    const mapId = viewMapRef.current;
+    if (!mapId) { setDrawings([]); setTemplates([]); return; }
+    const [d, t] = await Promise.all([
+      supabase.from('drawings').select(DRAWING_COLS).eq('map_id', mapId).order('created_at'),
+      supabase.from('templates').select(TEMPLATE_COLS).eq('map_id', mapId).order('created_at'),
+    ]);
+    if (d.error || t.error) { setError(errorText(d.error ?? t.error)); return; }
+    if (viewMapRef.current !== mapId) return;
+    setDrawings(d.data as Drawing[]);
+    setTemplates(t.data as Template[]);
+  }, []);
+
   useEffect(() => { loadRoom(); loadMembers(); loadMaps(); }, [loadRoom, loadMembers, loadMaps]);
-  useEffect(() => { setSel(null); loadTokens(); loadWalls(); }, [viewMapId, loadTokens, loadWalls]);
+  useEffect(() => { setSel(null); loadTokens(); loadWalls(); loadAnotacoes(); }, [viewMapId, loadTokens, loadWalls, loadAnotacoes]);
   useEffect(() => { loadLights(); }, [viewMapId, isGm, loadLights]);
 
-  const canal = useCanal(roomId, userId, () => { loadRoom(); loadMembers(); loadMaps(); loadTokens(); loadWalls(); loadLights(); nevoa.recarregar(); visao.recarregar(); chat.recarregar(); fichas.recarregar(); });
+  const canal = useCanal(roomId, userId, () => { loadRoom(); loadMembers(); loadMaps(); loadTokens(); loadWalls(); loadLights(); loadAnotacoes(); nevoa.recarregar(); visao.recarregar(); chat.recarregar(); fichas.recarregar(); });
   const chat = useChat(roomId, userId, canal, painel === 'chat');
   const fichas = useFichas(roomId, canal);
   const dados3d = useDados3D(canal);
@@ -158,6 +186,7 @@ export function Sala({ roomId, userId }: { roomId: string; userId: string }) {
   const recarregarVisao = useAgrupado(visao.recarregar);
   const tokensDepois = useAgrupado(loadTokens);
   const paredesDepois = useAgrupado(loadWalls);
+  const anotacoesDepois = useAgrupado(loadAnotacoes);
 
   useEffect(() => {
     const offs = [
@@ -203,16 +232,33 @@ export function Sala({ roomId, userId }: { roomId: string; userId: string }) {
         const row = p.new as Door;
         if (row.map_id === viewMapRef.current) setDoors((l) => upsert(l, row));
       }),
+      canal.on('pg:drawings', (p) => {
+        if (p.eventType === 'DELETE') { setDrawings((l) => l.filter((d) => d.id !== p.old.id)); return; }
+        const row = p.new as Drawing;
+        if (row.map_id === viewMapRef.current) setDrawings((l) => upsert(l, row));
+      }),
+      canal.on('pg:templates', (p) => {
+        if (p.eventType === 'DELETE') { setTemplates((l) => l.filter((t) => t.id !== p.old.id)); return; }
+        const row = p.new as Template;
+        setTemplates((l) => (row.map_id === viewMapRef.current ? upsert(l, row) : l.filter((t) => t.id !== row.id)));
+      }),
+      // o mestre ocultou um modelo: o jogador não recebe esse UPDATE (deixou de poder ver a linha), então relê
+      canal.on('bc:anotacoes-recarregar', (p: { map_id?: string }) => {
+        if (!isGmRef.current && p.map_id === viewMapRef.current) anotacoesDepois();
+      }),
     ];
     return () => offs.forEach((f) => f());
-  }, [canal, loadMembers, loadRoom, loadMaps, tokensDepois, paredesDepois, recarregarNevoa, recarregarVisao]);
+  }, [canal, loadMembers, loadRoom, loadMaps, tokensDepois, paredesDepois, anotacoesDepois, recarregarNevoa, recarregarVisao]);
 
   // ───────────── ações ─────────────
-  // o servidor valida o caminho (paredes e portas) e devolve onde o token parou
-  async function moveToken(id: string, x: number, y: number) {
-    const antes = tokens.find((t) => t.id === id);
+  // Cada ação “crua” (inserir/remover/alterar) só fala com o banco e atualiza a lista na hora (otimista);
+  // as ações do usuário chamam as cruas e registram o desfazer. Desfazer/refazer chamam só as cruas.
+
+  // o servidor valida o caminho (paredes e portas) e devolve onde o token parou; `livre` (só o mestre) atravessa paredes
+  async function moverToken(id: string, x: number, y: number, livre: boolean) {
+    const antes = atual.current.tokens.find((t) => t.id === id);
     setTokens((l) => l.map((t) => (t.id === id ? { ...t, x, y } : t)));
-    const { data, error } = await supabase.rpc('move_token', { t: id, tx: x, ty: y });
+    const { data, error } = await supabase.rpc('move_token', { t: id, tx: x, ty: y, livre });
     if (error) {
       setError(errorText(error));
       if (antes) setTokens((l) => l.map((t) => (t.id === id ? antes : t)));
@@ -224,27 +270,82 @@ export function Sala({ roomId, userId }: { roomId: string; userId: string }) {
     return { x: r.x, y: r.y };
   }
 
+  async function moveToken(id: string, x: number, y: number, livre = false) {
+    const antes = atual.current.tokens.find((t) => t.id === id);
+    const r = await moverToken(id, x, y, livre);
+    if (r && antes && (antes.x !== r.x || antes.y !== r.y)) {
+      const de = { x: antes.x, y: antes.y };
+      // desfazer volta pelo mesmo caminho: o mestre sem paredes; o jogador num movimento normal (pode ser barrado)
+      registrar({ rotulo: 'mover token', desfazer: () => moverToken(id, de.x, de.y, isGmRef.current), refazer: () => moverToken(id, r.x, r.y, isGmRef.current) });
+    }
+    return r;
+  }
+
+  async function mudarTamanhoToken(id: string, size: number) {
+    const antes = atual.current.tokens.find((t) => t.id === id);
+    if (!antes || antes.size === size) return;
+    const aplicar = async (v: number) => {
+      setTokens((l) => l.map((t) => (t.id === id ? { ...t, size: v } : t)));
+      const { error } = await supabase.from('tokens').update({ size: v }).eq('id', id);
+      if (error) { setError(errorText(error)); loadTokens(); }
+    };
+    await aplicar(size);
+    registrar({ rotulo: 'redimensionar token', desfazer: () => aplicar(antes.size), refazer: () => aplicar(size) });
+  }
+
+  // paredes
+  async function inserirParede(row: Wall) {
+    setWalls((l) => upsert(l, row));
+    const { id, room_id, map_id, kind, points, closed, filled, blocks_move, blocks_light, visible } = row;
+    const { error } = await supabase.from('walls').insert({ id, room_id, map_id, kind, points, closed, filled, blocks_move, blocks_light, visible });
+    if (error) { setError(errorText(error)); setWalls((l) => l.filter((x) => x.id !== row.id)); return false; }
+    return true;
+  }
+  async function removerParede(id: string) {
+    setWalls((l) => l.filter((w) => w.id !== id));
+    const { error } = await supabase.from('walls').delete().eq('id', id);
+    if (error) { setError(errorText(error)); loadWalls(); return false; }
+    return true;
+  }
+  async function alterarParede(id: string, patch: ParedePatch) {
+    setWalls((l) => l.map((w) => (w.id === id ? { ...w, ...patch } : w)));
+    const { error } = await supabase.from('walls').update(patch).eq('id', id);
+    if (error) { setError(errorText(error)); loadWalls(); return false; }
+    return true;
+  }
+
   async function createWall(w: NovaParede) {
     if (!viewMap) return;
-    const id = crypto.randomUUID();
-    const row: Wall = { id, room_id: roomId, map_id: viewMap.id, blocks_move: true, blocks_light: true, ...w };
-    setWalls((l) => [...l, row]);
-    const { error } = await supabase.from('walls').insert({ id, room_id: roomId, map_id: viewMap.id, ...w });
-    if (error) { setError(errorText(error)); setWalls((l) => l.filter((x) => x.id !== id)); }
+    const row: Wall = { id: crypto.randomUUID(), room_id: roomId, map_id: viewMap.id, blocks_move: true, blocks_light: true, visible: false, ...w };
+    if (await inserirParede(row)) registrar({ rotulo: 'criar parede', desfazer: () => removerParede(row.id), refazer: () => inserirParede(row) });
+  }
+
+  async function updateWall(id: string, patch: ParedePatch) {
+    const antes = atual.current.walls.find((w) => w.id === id);
+    if (!(await alterarParede(id, patch)) || !antes) return;
+    const volta = Object.fromEntries(Object.keys(patch).map((k) => [k, antes[k as keyof ParedePatch]])) as ParedePatch;
+    registrar({ rotulo: 'visible' in patch ? 'parede visível' : 'editar parede', desfazer: () => alterarParede(id, volta), refazer: () => alterarParede(id, patch) });
+  }
+
+  // portas
+  async function inserirPorta(row: Door) {
+    setDoors((l) => upsert(l, row));
+    const { id, room_id, map_id, points, open } = row;
+    const { error } = await supabase.from('doors').insert({ id, room_id, map_id, points, open });
+    if (error) { setError(errorText(error)); setDoors((l) => l.filter((x) => x.id !== row.id)); return false; }
+    return true;
+  }
+  async function removerPorta(id: string) {
+    setDoors((l) => l.filter((d) => d.id !== id));
+    const { error } = await supabase.from('doors').delete().eq('id', id);
+    if (error) { setError(errorText(error)); loadWalls(); return false; }
+    return true;
   }
 
   async function createDoor(points: [P, P]) {
     if (!viewMap) return;
-    const id = crypto.randomUUID();
-    setDoors((l) => [...l, { id, room_id: roomId, map_id: viewMap.id, points, open: false }]);
-    const { error } = await supabase.from('doors').insert({ id, room_id: roomId, map_id: viewMap.id, points });
-    if (error) { setError(errorText(error)); setDoors((l) => l.filter((x) => x.id !== id)); }
-  }
-
-  async function updateWall(id: string, patch: Partial<Pick<Wall, 'blocks_move' | 'blocks_light' | 'filled'>>) {
-    setWalls((l) => l.map((w) => (w.id === id ? { ...w, ...patch } : w)));
-    const { error } = await supabase.from('walls').update(patch).eq('id', id);
-    if (error) { setError(errorText(error)); loadWalls(); }
+    const row: Door = { id: crypto.randomUUID(), room_id: roomId, map_id: viewMap.id, points, open: false };
+    if (await inserirPorta(row)) registrar({ rotulo: 'criar porta', desfazer: () => removerPorta(row.id), refazer: () => inserirPorta(row) });
   }
 
   async function setDoorOpen(d: Door, open: boolean) {
@@ -253,39 +354,148 @@ export function Sala({ roomId, userId }: { roomId: string; userId: string }) {
     if (error) { setError(errorText(error)); loadWalls(); }
   }
 
+  // luzes
+  async function inserirLuz(row: Light) {
+    setLights((l) => upsert(l, row));
+    const { error } = await supabase.from('lights').insert(row);
+    if (error) { setError(errorText(error)); setLights((l) => l.filter((x) => x.id !== row.id)); return false; }
+    return true;
+  }
+  async function removerLuz(id: string) {
+    setLights((l) => l.filter((x) => x.id !== id));
+    const { error } = await supabase.from('lights').delete().eq('id', id);
+    if (error) { setError(errorText(error)); loadLights(); return false; }
+    return true;
+  }
+
   async function createLight(x: number, y: number) {
     if (!viewMap) return;
     const id = crypto.randomUUID();
     const row: Light = { id, room_id: roomId, map_id: viewMap.id, x, y, radius: 4, angle: 360, direction: 0, color: '#ffd27a', enabled: true };
-    setLights((l) => [...l, row]);
     setSel({ kind: 'light', id });
     setPainel('luz');
-    const { error } = await supabase.from('lights').insert(row);
-    if (error) { setError(errorText(error)); setLights((l) => l.filter((x) => x.id !== id)); }
+    if (await inserirLuz(row)) {
+      // desfazer/refazer usa a luz como estiver na hora (o painel pode ter mudado raio e cor)
+      let ultima = row;
+      registrar({
+        rotulo: 'criar luz',
+        desfazer: () => { ultima = atual.current.lights.find((l) => l.id === id) ?? ultima; return removerLuz(id); },
+        refazer: () => inserirLuz(ultima),
+      });
+    }
   }
 
   async function updateLight(id: string, patch: LuzPatch & { x?: number; y?: number }) {
     setLights((l) => l.map((x) => (x.id === id ? { ...x, ...patch } : x)));
     const { error } = await supabase.from('lights').update(patch).eq('id', id);
-    if (error) { setError(errorText(error)); loadLights(); }
+    if (error) { setError(errorText(error)); loadLights(); return false; }
+    return true;
+  }
+
+  async function moveLight(id: string, x: number, y: number) {
+    const antes = atual.current.lights.find((l) => l.id === id);
+    if (!(await updateLight(id, { x, y })) || !antes) return;
+    registrar({ rotulo: 'mover luz', desfazer: () => updateLight(id, { x: antes.x, y: antes.y }), refazer: () => updateLight(id, { x, y }) });
+  }
+
+  // desenhos
+  async function inserirDesenhos(rows: Drawing[]) {
+    if (!rows.length) return true;
+    setDrawings((l) => rows.reduce(upsert, l));
+    const { error } = await supabase.from('drawings').insert(rows.map(({ id, room_id, map_id, points, color, width, publico }) => ({ id, room_id, map_id, points, color, width, publico })));
+    if (error) { setError(errorText(error)); const ids = new Set(rows.map((r) => r.id)); setDrawings((l) => l.filter((x) => !ids.has(x.id))); return false; }
+    return true;
+  }
+  async function removerDesenhos(ids: string[]) {
+    if (!ids.length) return true;
+    const set = new Set(ids);
+    setDrawings((l) => l.filter((d) => !set.has(d.id)));
+    const { error } = await supabase.from('drawings').delete().in('id', ids);
+    if (error) { setError(errorText(error)); loadAnotacoes(); return false; }
+    return true;
+  }
+
+  async function createDrawing(d: NovoDesenho) {
+    if (!viewMap) return;
+    const row: Drawing = { id: crypto.randomUUID(), room_id: roomId, map_id: viewMap.id, author: userId, ...d };
+    if (await inserirDesenhos([row])) registrar({ rotulo: 'criar desenho', desfazer: () => removerDesenhos([row.id]), refazer: () => inserirDesenhos([row]) });
+  }
+
+  /** jogador: apaga os próprios traços; mestre: todos os traços deste mapa */
+  async function apagarDesenhos() {
+    const alvo = atual.current.drawings.filter((d) => isGm || d.author === userId);
+    if (!alvo.length) return;
+    const ids = alvo.map((d) => d.id);
+    if (sel?.kind === 'drawing' && ids.includes(sel.id)) setSel(null);
+    if (await removerDesenhos(ids)) {
+      setNotice(`${ids.length} desenho${ids.length > 1 ? 's apagados' : ' apagado'} (Ctrl+Z desfaz).`);
+      // ao refazer pelo desfazer, traços de outras pessoas voltam com o mestre como autor
+      registrar({ rotulo: 'apagar desenhos', desfazer: () => inserirDesenhos(alvo), refazer: () => removerDesenhos(ids) });
+    }
+  }
+
+  // modelos de área
+  async function inserirModelo(row: Template) {
+    setTemplates((l) => upsert(l, row));
+    const { id, room_id, map_id, kind, x, y, size, direction, color, publico } = row;
+    const { error } = await supabase.from('templates').insert({ id, room_id, map_id, kind, x, y, size, direction, color, publico });
+    if (error) { setError(errorText(error)); setTemplates((l) => l.filter((t) => t.id !== row.id)); return false; }
+    return true;
+  }
+  async function removerModelo(id: string) {
+    setTemplates((l) => l.filter((t) => t.id !== id));
+    const { error } = await supabase.from('templates').delete().eq('id', id);
+    if (error) { setError(errorText(error)); loadAnotacoes(); return false; }
+    return true;
+  }
+  async function alterarModelo(id: string, patch: ModeloPatch) {
+    setTemplates((l) => l.map((t) => (t.id === id ? { ...t, ...patch } : t)));
+    const { error } = await supabase.from('templates').update(patch).eq('id', id);
+    if (error) { setError(errorText(error)); loadAnotacoes(); return false; }
+    // ocultar: avisa os jogadores para relerem (eles não recebem o UPDATE de uma linha que deixaram de ver)
+    if (patch.publico === false && viewMap) canal.send('anotacoes-recarregar', { map_id: viewMap.id });
+    return true;
+  }
+
+  async function createTemplate(m: NovoModelo) {
+    if (!viewMap) return;
+    const row: Template = { id: crypto.randomUUID(), room_id: roomId, map_id: viewMap.id, author: userId, publico: true, ...m };
+    if (await inserirModelo(row)) registrar({ rotulo: 'criar modelo', desfazer: () => removerModelo(row.id), refazer: () => inserirModelo(row) });
+  }
+
+  async function updateTemplate(id: string, patch: ModeloPatch, rotulo: string) {
+    const antes = atual.current.templates.find((t) => t.id === id);
+    if (!(await alterarModelo(id, patch)) || !antes) return;
+    const volta = Object.fromEntries(Object.keys(patch).map((k) => [k, antes[k as keyof ModeloPatch]])) as ModeloPatch;
+    registrar({ rotulo, desfazer: () => alterarModelo(id, volta), refazer: () => alterarModelo(id, patch) });
   }
 
   async function deleteSel() {
-    if (sel?.kind === 'light') {
-      const id = sel.id;
-      setLights((l) => l.filter((x) => x.id !== id));
-      setSel(null);
+    if (!sel) return;
+    const id = sel.id;
+    const a = atual.current;
+    let acao: Acao | null = null;
+    if (sel.kind === 'light') {
+      const row = a.lights.find((x) => x.id === id);
       setPainel(null);
-      const { error } = await supabase.from('lights').delete().eq('id', id);
-      if (error) { setError(errorText(error)); loadLights(); }
-      return;
+      if (row) acao = { rotulo: 'apagar luz', desfazer: () => inserirLuz(row), refazer: () => removerLuz(id) };
+    } else if (sel.kind === 'wall') {
+      const row = a.walls.find((x) => x.id === id);
+      if (row) acao = { rotulo: 'apagar parede', desfazer: () => inserirParede(row), refazer: () => removerParede(id) };
+    } else if (sel.kind === 'door') {
+      const row = a.doors.find((x) => x.id === id);
+      if (row) acao = { rotulo: 'apagar porta', desfazer: () => inserirPorta(row), refazer: () => removerPorta(id) };
+    } else if (sel.kind === 'drawing') {
+      const row = a.drawings.find((x) => x.id === id);
+      if (row) acao = { rotulo: 'apagar desenho', desfazer: () => inserirDesenhos([row]), refazer: () => removerDesenhos([id]) };
+    } else if (sel.kind === 'template') {
+      const row = a.templates.find((x) => x.id === id);
+      if (row) acao = { rotulo: 'apagar modelo', desfazer: () => inserirModelo(row), refazer: () => removerModelo(id) };
     }
-    if (!sel || (sel.kind !== 'wall' && sel.kind !== 'door')) return;
-    const table = sel.kind === 'wall' ? 'walls' : 'doors';
-    if (sel.kind === 'wall') setWalls((l) => l.filter((w) => w.id !== sel.id)); else setDoors((l) => l.filter((d) => d.id !== sel.id));
+    if (!acao) return;
     setSel(null);
-    const { error } = await supabase.from(table).delete().eq('id', sel.id);
-    if (error) { setError(errorText(error)); loadWalls(); }
+    const ok = await acao.refazer();
+    if (ok) registrar(acao);
   }
 
   async function setActive(mapId: string | null) {
@@ -368,7 +578,10 @@ export function Sala({ roomId, userId }: { roomId: string; userId: string }) {
               else if (painel === 'parede' || painel === 'luz') setPainel(null);
             }}
             onMove={moveToken} onWall={createWall} onDoor={createDoor} onToggleDoor={(d) => setDoorOpen(d, !d.open)}
-            onDeleteSel={deleteSel} onLight={createLight} onMoveLight={(id, x, y) => updateLight(id, { x, y })} canal={canal} nevoa={nevoa} centerRef={centerRef} snaps={snaps} />
+            onDeleteSel={deleteSel} onLight={createLight} onMoveLight={moveLight} canal={canal} nevoa={nevoa} centerRef={centerRef} snaps={snaps}
+            drawings={drawings} templates={templates} meuNome={me?.display_name ?? 'Participante'}
+            onResizeToken={mudarTamanhoToken} onDrawing={createDrawing} onApagarDesenhos={apagarDesenhos}
+            onTemplate={createTemplate} onUpdateTemplate={updateTemplate} />
         ) : (
           <div className="mesa-vazia">
             {isGm

@@ -136,9 +136,32 @@ export const Paredes = memo(function Paredes({ walls, selId, w1 }: { walls: Wall
       {walls.map((w) => {
         const cls = ['parede', !w.blocks_move && 'sem-mov', !w.blocks_light && 'sem-luz', selId === w.id && 'sel'].filter(Boolean).join(' ');
         const pts = w.points.map((q) => q.join(',')).join(' ');
+        const linha = w.closed
+          ? <polygon className={`${cls}${w.filled ? ' cheia' : ''}`} points={pts} strokeWidth={3 * w1} />
+          : <polyline className={cls} points={pts} fill="none" strokeWidth={3 * w1} />;
+        // parede visível para os jogadores: um fio claro por cima marca isso para o mestre
+        return (
+          <g key={w.id}>
+            {linha}
+            {w.visible && (w.closed
+              ? <polygon className="parede-marca-visivel" points={pts} fill="none" strokeWidth={1 * w1} />
+              : <polyline className="parede-marca-visivel" points={pts} fill="none" strokeWidth={1 * w1} />)}
+          </g>
+        );
+      })}
+    </>
+  );
+});
+
+/** Jogador: só as paredes que o mestre marcou como visíveis (linha fina, sem as cores de edição). */
+export const ParedesVisiveis = memo(function ParedesVisiveis({ walls, w1 }: { walls: Wall[]; w1: number }) {
+  return (
+    <>
+      {walls.filter((w) => w.visible).map((w) => {
+        const pts = w.points.map((q) => q.join(',')).join(' ');
         return w.closed
-          ? <polygon key={w.id} className={`${cls}${w.filled ? ' cheia' : ''}`} points={pts} strokeWidth={3 * w1} />
-          : <polyline key={w.id} className={cls} points={pts} fill="none" strokeWidth={3 * w1} />;
+          ? <polygon key={w.id} className={`parede-jogador${w.filled ? ' cheia' : ''}`} points={pts} strokeWidth={2 * w1} />
+          : <polyline key={w.id} className="parede-jogador" points={pts} fill="none" strokeWidth={2 * w1} />;
       })}
     </>
   );

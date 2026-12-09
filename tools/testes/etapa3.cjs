@@ -111,8 +111,14 @@ async function login(role) {
     check(r.data?.blocked && r.data.y < 700, `jogador não entra no bloco preenchido (y=${r.data?.y?.toFixed(1)})`);
 
     // mestre e permissões
-    r = await gm.c.rpc('move_token', { t: tok, tx: 150, ty: 150 });
-    check(!r.error && !r.data.blocked && near(r.data.x, 150), 'mestre reposiciona livremente');
+    // patch 10: parede bloqueia também o mestre; com `livre` (Alt ao soltar) ele reposiciona por cima de tudo
+    const antesGm = (await gm.c.from('tokens').select('x,y').eq('id', tok).single()).data;
+    r = await gm.c.rpc('move_token', { t: tok, tx: 750, ty: 750 });
+    check(!r.error && r.data.blocked, `parede/bloco bloqueia também o mestre (de ${antesGm.x},${antesGm.y})`);
+    r = await gm.c.rpc('move_token', { t: tok, tx: 150, ty: 150, livre: true });
+    check(!r.error && !r.data.blocked && near(r.data.x, 150), 'mestre reposiciona livremente com movimento livre (Alt)');
+    r = await pl.c.rpc('move_token', { t: tok, tx: 750, ty: 750, livre: true });
+    check(!r.error && r.data.blocked, 'jogador pedindo movimento livre continua bloqueado');
     const tGm = (await gm.c.from('tokens').insert({ room_id: room, map_id: map, name: 'Ogro', x: 250, y: 250 }).select('id').single()).data.id;
     r = await pl.c.rpc('move_token', { t: tGm, tx: 350, ty: 250 });
     check(r.error?.code === '42501', 'jogador não move token do mestre pela função');
