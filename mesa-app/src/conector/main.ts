@@ -56,6 +56,8 @@ type Envio =
   const lerJson = <T>(k: string, padrao: T): T => { try { const r = localStorage.getItem(k); return r ? JSON.parse(r) : padrao; } catch { return padrao; } };
   const gravarJson = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* cheio */ } };
   const vinculo = (id: string): Vinculo | null => (id ? lerJson<Vinculo | null>(VINC + id, null) : null);
+  /** ficha aberta dentro do painel da mesa (iframe da mesma origem) */
+  const embutido = (() => { try { return window.self !== window.top && window.top!.location.pathname.startsWith(MESA); } catch { return false; } })();
   const aleatorio = () => crypto.getRandomValues(new Uint32Array(1))[0] / 4294967296;
 
   function parseAtivo(): string {
@@ -455,7 +457,33 @@ type Envio =
     abrirMesa: () => window.open(MESA, '_blank', 'noopener'),
     verificarLogin: async () => { sessao = (await supabase.auth.getSession()).data.session; conectar(); },
     sair: async () => { await supabase.auth.signOut(); },
-  });
+  }, embutido);
+
+  // ───────────── botão "Ir para a mesa" no topo da ficha, ao lado do tema ─────────────
+  const ICONE_MAPA = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4 3 6.5v13.5l6-2.5 6 2.5 6-2.5V4l-6 2.5z"/><path d="M9 4v13.5M15 6.5V20"/></svg>';
+  function destinoMesa(): { href: string; titulo: string } {
+    const v = vinculo(ativoId);
+    return v
+      ? { href: `${MESA}#/sala/${encodeURIComponent(v.roomId)}`, titulo: `Ir para a mesa (${v.roomName})` }
+      : { href: MESA, titulo: 'Ir para a mesa' };
+  }
+  function botaoMesa() {
+    if (embutido) return;
+    const tema = document.querySelector<HTMLElement>('header.topo .botao-tema');
+    if (!tema) return;
+    let b = document.querySelector<HTMLAnchorElement>('header.topo a.botao-mesa');
+    if (!b) {
+      b = document.createElement('a');
+      b.className = 'botao-tema botao-mesa';
+      b.innerHTML = ICONE_MAPA;
+      tema.before(b);
+    }
+    const d = destinoMesa();
+    if (b.getAttribute('href') !== d.href) b.setAttribute('href', d.href);
+    if (b.title !== d.titulo) { b.title = d.titulo; b.setAttribute('aria-label', d.titulo); }
+  }
+  // o topo é da ficha (React): se ele for redesenhado sem o botão, o botão volta
+  new MutationObserver(botaoMesa).observe(document.documentElement, { childList: true, subtree: true });
 
   supabase.auth.onAuthStateChange((_e, s) => {
     const mudouUsuario = (s?.user.id ?? '') !== (sessao?.user.id ?? '');
@@ -467,7 +495,7 @@ type Envio =
   addEventListener('storage', (e) => { if (e.key?.startsWith('sb-')) void supabase.auth.getSession().then(({ data }) => { if ((data.session?.user.id ?? '') !== (sessao?.user.id ?? '')) { sessao = data.session; conectar(); } }); });
 
   void supabase.auth.getSession().then(({ data }) => { sessao = data.session; verificarAtivo(); conectar(); });
-  setInterval(verificarAtivo, 500);
+  setInterval(() => { verificarAtivo(); botaoMesa(); }, 500);
 
-  window.__mesaConector = { versao: 1, estado: () => ({ conn, ativoId, vinculo: vinculo(ativoId), fila: fila().length }) };
+  window.__mesaConector = { versao: 2, embutido, estado: () => ({ conn, ativoId, vinculo: vinculo(ativoId), fila: fila().length }) };
 })();

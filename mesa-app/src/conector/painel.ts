@@ -51,7 +51,7 @@ const CSS = `
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 
-export function montarPainel(a: Acoes) {
+export function montarPainel(a: Acoes, embutido = false) {
   const host = document.createElement('section');
   host.id = 'mesa-conector';
   host.setAttribute('aria-label', 'Conector da mesa');
@@ -170,7 +170,8 @@ export function montarPainel(a: Acoes) {
     if (msg) { msg.textContent = e.mensagem; msg.style.color = e.tom === 'ruim' ? '#ef8a92' : e.tom === 'ok' ? '#4fbf8f' : '#c9a15a'; }
   }
 
-  const pronto = () => { document.body.append(host); render(); };
+  // dentro da mesa (ficha incorporada) o painel some: a própria mesa mostra a conexão
+  const pronto = () => { if (!embutido) document.body.append(host); render(); };
   if (document.body) pronto(); else document.addEventListener('DOMContentLoaded', pronto);
   return { render };
 }

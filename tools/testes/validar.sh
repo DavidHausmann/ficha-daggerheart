@@ -30,6 +30,7 @@ rodar "Etapa 7  dados 3D (motor)"              node tools/testes/etapa7.cjs
 rodar "Patch 10 luz através da névoa e memória" node tools/testes/etapa10a.cjs
 rodar "Patch 10 paredes, desenhos e modelos"  node tools/testes/etapa10b.cjs
 rodar "Patch 10 biblioteca, objetos, notas, ADM" node tools/testes/etapa10c.cjs
+rodar "Patch 10 ficha ⇄ mesa" node tools/testes/etapa10d.cjs
 
 # isolamento: a ficha publicada (arquivos da raiz) não pode ter mudado
 if git diff --quiet HEAD -- index.html owlbear-combate.js owlbear-combate-bridge.js assets 2>/dev/null; then

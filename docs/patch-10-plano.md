@@ -55,3 +55,15 @@ O usuário aprovou em 09/12/2026 as propostas 1 a 4 como recomendadas. As propos
 - **Notas** com visibilidade: do mestre (todos os ADMs), privada, todos, para uma pessoa.
 - **ADM:** papel `gm` existente. Só o dono dá ou tira ADM; ADM não remove outro ADM nem o dono, não apaga a sala;
   `reclaim_room` devolve o controle ao dono.
+
+## Entrega D — decisões de implementação (09/12/2026)
+
+- **Ficha → mesa:** o Conector põe um botão com ícone de mapa em `header.topo`, logo antes de `.botao-tema`
+  (a ficha compilada não é editada; se o React redesenhar o topo, o botão volta). Com vínculo, leva à sala na
+  mesma aba; sem vínculo, à lista de salas.
+- **Mesa → ficha:** botão "Ficha" (ou "Escudo", para o mestre vinculado pelo Escudo) abre a ficha num painel
+  incorporado (iframe da mesma origem). A mesa sabe qual ficha abrir pelo vínculo que o Conector grava no
+  aparelho (`mesa:vinculo:<personagem>`), porque os dados da ficha moram no IndexedDB do aparelho: em outro
+  aparelho, sem a ficha, o botão não aparece. O painel fica montado depois da 1ª abertura (fechar não recarrega).
+- **HUD:** sem caminho novo. A ficha incorporada roda o próprio Conector, que envia o snapshot como antes.
+  Dentro da mesa, o Conector esconde o painel dele e o botão de mapa.

@@ -26,6 +26,7 @@ import { DialogosToken, MAX_ANEXOS, type PedidoDialogo } from './mesa/DialogosTo
 import type { NotaPino } from './mesa/camadas';
 import { useNotas } from './sala/useNotas';
 import { PainelNotas, type FocoNota } from './sala/PainelNotas';
+import { PainelFicha, useFichaLocal } from './sala/PainelFicha';
 import { apagarArquivosDoMapa, juntarTilesDaCena, PREFIXO_LIB } from './mesa/tiles';
 import { useBiblioteca, type ItemBiblioteca, type TipoItem } from './sala/useBiblioteca';
 import { BibliotecaModal } from './mesa/Biblioteca';
@@ -78,6 +79,8 @@ export function Sala({ roomId, userId }: { roomId: string; userId: string }) {
   const [sel, setSel] = useState<Sel>(null);
   const [novoToken, setNovoToken] = useState(false);
   const [painel, setPainel] = useState<Painel>(null);
+  const fichaLocal = useFichaLocal(roomId);
+  const [fichaAberta, setFichaAberta] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [missing, setMissing] = useState(false);
@@ -868,6 +871,10 @@ export function Sala({ roomId, userId }: { roomId: string; userId: string }) {
           )}
           {isGm && <button type="button" className="btn btn-mini" aria-pressed={painel === 'mapas'} onClick={() => toggle('mapas')}>Mapas</button>}
           <button type="button" className="btn btn-mini" aria-pressed={painel === 'fichas'} onClick={() => toggle('fichas')}>Personagens</button>
+          {fichaLocal && (
+            <button type="button" className="btn btn-mini" aria-pressed={fichaAberta} onClick={() => setFichaAberta((a) => !a)}
+              title={fichaLocal.escudo ? 'Abrir o Escudo do Mestre aqui na mesa' : 'Abrir a sua ficha aqui na mesa'}>{fichaLocal.escudo ? 'Escudo' : 'Ficha'}</button>
+          )}
           <button type="button" className="btn btn-mini" aria-pressed={painel === 'notas'} onClick={() => toggle('notas')}>Notas</button>
           <button type="button" className="btn btn-mini" aria-pressed={painel === 'chat'} onClick={() => toggle('chat')}>
             Chat{chat.naoLidas > 0 && <span className="contador" aria-label={`${chat.naoLidas} não lidas`}>{chat.naoLidas > 99 ? '99+' : chat.naoLidas}</span>}
@@ -912,6 +919,8 @@ export function Sala({ roomId, userId }: { roomId: string; userId: string }) {
             onNovaCena={(iniciais) => setCompositor({ iniciais })} onSalvarCena={salvarCenaNaBiblioteca}
             onAbrirBiblioteca={(tipo) => setBibAberta({ tipo })} onEscolherPersonagem={escolherPersonagem} />
         </div>
+
+        {fichaLocal && <PainelFicha key={fichaLocal.href} ficha={fichaLocal} aberto={fichaAberta} onFechar={() => setFichaAberta(false)} />}
 
         <HudFichas fichas={fichas} members={members} userId={userId} abertas={canal.fichas}
           destaque={selected?.room_character_id ?? null} onEscolher={escolherPersonagem} />
